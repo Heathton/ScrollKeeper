@@ -555,6 +555,17 @@ class CampaignWiki:
         if await asyncio.to_thread(self.storage.add_alias, entity.id, alias):
             await self._after_change(campaign_id)
 
+    async def set_pronunciation(self, campaign_id: int, entity: Entity, pronunciation: str) -> None:
+        """Set (or, with "", clear) an entity's text-to-speech respelling."""
+        await asyncio.to_thread(self.storage.set_entity_pronunciation, entity.id, pronunciation)
+        await self._after_change(campaign_id)
+
+    def speech_text(self, campaign_id: int, text: str) -> str:
+        """`text` (blocking) as it should be sent to text-to-speech: markdown stripped and every
+        entity name or alias replaced by its respelling (`!pronounce`). The only place
+        respellings are applied; nothing else stores or shows the respelled text."""
+        return speech_text(self.storage.list_entities(campaign_id), text)
+
     async def refresh_after_change(self, campaign_id: int, entity_id: int, on_wait: WaitNotifier | None = None) -> None:
         """Rewrite one entity's page after a manual fact change (pin, correction, retraction, merge)."""
         await self.refresh_page(campaign_id, entity_id, on_wait=on_wait)
@@ -567,6 +578,8 @@ class CampaignWiki:
         lines = [f"## {entity.canonical_name} (#{entity.id}, {entity.type})"]
         if entity.aliases:
             lines.append(f"Also known as: {', '.join(entity.aliases)}")
+        if entity.pronunciation:
+            lines.append(f"Pronounced: {entity.pronunciation}")
         lines.append("")
         if page is not None:
             lines.append(page.markdown)
@@ -619,7 +632,10 @@ class CampaignWiki:
                 frontmatter.append("aliases:")
                 frontmatter.extend(f'  - "{_yaml_escape(alias)}"' for alias in entity.aliases)
             frontmatter.append("---")
-            content = "\n".join([*frontmatter, "", f"# {entity.canonical_name}", "", body.strip(), ""])
+            heading = [f"# {entity.canonical_name}", ""]
+            if entity.pronunciation:
+                heading += [f"Pronounced: {entity.pronunciation}", ""]
+            content = "\n".join([*frontmatter, "", *heading, body.strip(), ""])
             (folder / f"{file_names[entity.id]}.md").write_text(content, encoding="utf-8")
         return target
 
@@ -1105,6 +1121,65 @@ def format_change_line(report: WikiChangeReport) -> str:
     if report.page_failures:
         parts.append(f"{len(report.page_failures)} failed: " + ", ".join(report.page_failures))
     return "Campaign wiki: " + " · ".join(parts)
+
+
+# --- Text-to-speech ---------------------------------------------------------------------------
+
+_MD_RULES: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"```.*?```", re.DOTALL), " "),  # code blocks
+    (re.compile(r"\s*" + CITATION_RE.pattern), ""),  # fact citations [F12]
+    (re.compile(r"!?\[\[(?:[^\]|]*\|)?([^\]]*)\]\]"), r"\1"),  # [[File|text]] wiki links
+    (re.compile(r"!?\[([^\]]*)\]\([^)]*\)"), r"\1"),  # [text](url) links and images
+    (re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+", re.MULTILINE), ""),  # headings
+    (re.compile(r"^[ \t]*>[ \t]?", re.MULTILINE), ""),  # block quotes
+    (re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+", re.MULTILINE), ""),  # list markers
+    (re.compile(r"^[ \t]*(?:[-*_][ \t]*){3,}$", re.MULTILINE), ""),  # horizontal rules
+    (re.compile(r"(\*{1,3}|_{1,3}|~~|`+)(?=\S)(.+?)(?<=\S)\1"), r"\2"),  # emphasis, inline code
+]
+_APOSTROPHE = "['’]"
+
+
+def strip_markdown(text: str) -> str:
+    """Plain text for speech: markdown syntax removed, paragraphs kept as blank-line breaks."""
+    for pattern, replacement in _MD_RULES:
+        text = pattern.sub(replacement, text)
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r" *\n *", "\n", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _speech_key(name: str) -> str:
+    return " ".join(re.sub(_APOSTROPHE, "'", name).split()).casefold()
+
+
+def speech_text(entities: list[Entity], text: str) -> str:
+    """`text` with markdown stripped and each entity's names and aliases replaced by its
+    pronunciation. Whole words, case-insensitive, longest name first ("Lady Ash" before "Ash"),
+    possessives too ("Pippi's" -> "pep-EE's"). A name two entities share takes the respelling of
+    the first (lowest id)."""
+    text = strip_markdown(text)
+    respellings: dict[str, str] = {}
+    for entity in sorted(entities, key=lambda e: e.id):
+        if not entity.pronunciation:
+            continue
+        for name in entity.names():
+            key = _speech_key(name)
+            if key:
+                respellings.setdefault(key, entity.pronunciation)
+    if not respellings:
+        return text
+
+    def name_pattern(name: str) -> str:
+        escaped = r"\s+".join(re.escape(word) for word in name.split(" "))
+        return escaped.replace("'", _APOSTROPHE)
+
+    names = sorted(respellings, key=len, reverse=True)
+    # Not inside a longer word or a hyphenated one; a following "'s" is left in place.
+    pattern = re.compile(
+        r"(?<![\w'’-])(" + "|".join(name_pattern(name) for name in names) + r")(?![\w-])",
+        re.IGNORECASE,
+    )
+    return pattern.sub(lambda match: respellings[_speech_key(match.group(1))], text)
 
 
 def cited_fact_ids(markdown: str) -> list[int]:

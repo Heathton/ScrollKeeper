@@ -442,6 +442,28 @@ class WikiCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.storage.get_entity(1, source).id, target)
         self.assertIn("Merged.", ctx.sent[-1])
 
+    async def test_pronounce_sets_and_clears_a_respelling(self) -> None:
+        entity_id = self.storage.create_entity(1, "Character", "Pippi", aliases=["Pip"])
+        command = self.bot.get_command("pronounce").callback
+        ctx = FakeCtx(guild=self.guild)
+        await command(ctx, "Pip", respelling="pep-EE")
+        self.assertEqual(self.storage.get_entity(1, entity_id).pronunciation, "pep-EE")
+        self.assertIn("as **pep-EE**", ctx.replies[-1])
+
+        await self.bot.get_command("entity").callback(ctx, ref="Pippi")
+        self.assertIn("Pronounced: pep-EE", ctx.sent[-1])
+
+        await command(ctx, f"#{entity_id}")
+        self.assertEqual(self.storage.get_entity(1, entity_id).pronunciation, "")
+        self.assertIn("Cleared the pronunciation", ctx.replies[-1])
+        await command(ctx, "Pippi")
+        self.assertIn("has no pronunciation set", ctx.replies[-1])
+
+    async def test_pronounce_unknown_entity(self) -> None:
+        ctx = FakeCtx(guild=self.guild)
+        await self.bot.get_command("pronounce").callback(ctx, "Nobody", respelling="NO-bud-ee")
+        self.assertIn("No entity matches **Nobody**", ctx.replies[0])
+
     async def test_reindex_needs_manage_server(self) -> None:
         ctx = FakeCtx(guild=self.guild)
         ctx.author = types.SimpleNamespace(id=55, guild_permissions=types.SimpleNamespace(manage_guild=False))
