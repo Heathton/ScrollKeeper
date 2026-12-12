@@ -106,7 +106,7 @@ DEFAULT_RULES: tuple[FolderRule, ...] = (
     FolderRule("Rifts", "entity", "PointOfInterest"),
     FolderRule("Monster Lairs", "entity", "PointOfInterest"),
     FolderRule("Story Plothook", "document"),
-    FolderRule("Creatures", "name", "Character"),
+    FolderRule("Creatures", "name", "Creature"),
     FolderRule("Bosses and Avatars", "name", "Character"),
     FolderRule("Characters", "name", "Character"),
     FolderRule("", "name", "Character", entry_type="character"),

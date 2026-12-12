@@ -42,6 +42,15 @@ def _json_object_env(name: str) -> dict:
     return value
 
 
+def _extra_body_by_kind_env(name: str) -> dict:
+    """A JSON object of call kind -> JSON object, e.g. `{"wiki_page": {"reasoning_effort": "low"}}`."""
+    value = _json_object_env(name)
+    for kind, body in value.items():
+        if not isinstance(body, dict):
+            raise RuntimeError(f"{name}: the value for {kind!r} must be a JSON object")
+    return value
+
+
 @dataclass(slots=True)
 class Settings:
     discord_bot_token: str
@@ -71,6 +80,11 @@ class Settings:
     llm_context_tokens: int = 0
     # Journal import folder rules checked before the defaults (`journal.parse_rules` reads them).
     journal_rules: list = field(default_factory=list)
+    # Per-call overrides merged over `llm_extra_body`, keyed by call kind (see `llm.CALL_KINDS`).
+    llm_extra_body_by_kind: dict = field(default_factory=dict)
+    # Operator instructions appended to the summary and fact-extraction system prompts.
+    summary_prompt_append: str = ""
+    extraction_prompt_append: str = ""
 
     @classmethod
     def load(cls) -> "Settings":
@@ -104,6 +118,9 @@ class Settings:
             embed_threads=int(os.getenv("SCROLLKEEPER_EMBED_THREADS", "2")),
             llm_context_tokens=int(os.getenv("SCROLLKEEPER_LLM_CONTEXT_TOKENS", "0") or 0),
             journal_rules=_json_list_env("SCROLLKEEPER_JOURNAL_RULES"),
+            llm_extra_body_by_kind=_extra_body_by_kind_env("SCROLLKEEPER_LLM_EXTRA_BODY_BY_KIND"),
+            summary_prompt_append=_optional_env("SCROLLKEEPER_SUMMARY_PROMPT_APPEND"),
+            extraction_prompt_append=_optional_env("SCROLLKEEPER_EXTRACTION_PROMPT_APPEND"),
         )
 
     def validate(self) -> None:

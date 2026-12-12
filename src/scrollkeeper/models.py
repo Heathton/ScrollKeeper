@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
-ENTITY_TYPES = ("Character", "Faction", "Location", "Item", "Mystery", "PointOfInterest", "Quest")
+ENTITY_TYPES = ("Character", "Creature", "Faction", "Location", "Item", "Mystery", "PointOfInterest", "Quest")
 FACT_KINDS = ("observed", "pinned", "imported")
 QUEST_STATUSES = ("offered", "active", "completed", "failed", "abandoned")
 # `facts.source_ref` of facts imported from a VTT journal entry: this prefix plus the entry's id.
@@ -182,6 +182,11 @@ def session_label(number: int, date: str | None = None) -> str:
 _ARTICLE_PREFIX = re.compile(r"^(the|a|an)\s+")
 _APOSTROPHES = re.compile(r"['\u2019]")
 _NON_WORD = re.compile(r"[^\w\s]")
+
+
+# An entity-index line (`#12 [Character] Name ...`), the format the extraction prompt lists known
+# entities in. A model sometimes copies one into an entity reference or an alias (#41).
+INDEX_LINE_RE = re.compile(r"^\s*#(\d+)\s*\[[^\]]*\]")
 
 
 def normalize_name(name: str) -> str:
