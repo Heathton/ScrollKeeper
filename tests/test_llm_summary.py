@@ -134,18 +134,18 @@ class RecapLengthTests(unittest.TestCase):
         opening = RECAP_OPENING.split()
         return {**GOOD_SUMMARY, "cinematic_summary_markdown": " ".join(opening + ["onward"] * (words - len(opening)))}
 
-    def test_prompt_asks_for_a_five_minute_read_aloud_recap(self) -> None:
+    def test_prompt_asks_for_a_two_to_three_minute_read_aloud_recap(self) -> None:
         service = ChatStubService()
         service._summarize_session_sync(lines_with_gaps([0]))
         system = service.requests[0][0][0]["content"]
         self.assertIn('"Previously on…" recap', system)
-        self.assertIn("700–900 words", system)
+        self.assertIn("300–450 words (about two to three minutes aloud), 3–4 paragraphs", system)
         self.assertEqual(len(service.requests), 1)
 
     def test_recap_in_the_asked_range_is_not_shortened(self) -> None:
-        service = ChatStubService([self.long_summary(950)])
+        service = ChatStubService([self.long_summary(480)])
         payload = service._summarize_session_sync(lines_with_gaps([0]))
-        self.assertEqual(len(payload["cinematic_summary_markdown"].split()), 950)
+        self.assertEqual(len(payload["cinematic_summary_markdown"].split()), 480)
         self.assertEqual(len(service.requests), 1)
 
     def test_long_recap_is_shortened_once_and_notes_kept(self) -> None:
@@ -177,7 +177,7 @@ class RecapLengthTests(unittest.TestCase):
         self.assertEqual(payload, GOOD_SUMMARY)
         self.assertEqual(len(service.requests), 4)
         final_system = service.requests[-1][0][0]["content"]
-        self.assertIn("one 700–900 word read-aloud recap of the whole session", final_system)
+        self.assertIn("one read-aloud recap of the whole session, 300–450 words", final_system)
 
 
 def fake_response(payload: dict) -> MagicMock:

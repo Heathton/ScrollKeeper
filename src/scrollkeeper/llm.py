@@ -31,9 +31,11 @@ SUMMARY_REPLY_TOKENS = 8192
 # Characters per token for estimating prompt size without the model's tokenizer. English chat
 # is about 4; 3 leaves room for names, punctuation and other languages.
 CHARS_PER_TOKEN = 3.0
-# The cinematic recap is read aloud at the next session (700-900 words asked, #36); a longer one
-# gets one retry to shorten it.
-RECAP_MAX_WORDS = 1000
+# The cinematic recap is read aloud at the next session: about two to three minutes at a
+# read-aloud pace of 130-160 words a minute (#46; #36 had asked 700-900 words). A recap over
+# RECAP_MAX_WORDS gets one retry to shorten it.
+RECAP_LENGTH = "300–450 words (about two to three minutes aloud), 3–4 paragraphs"
+RECAP_MAX_WORDS = 500
 # Every read-aloud recap starts with these words (#41).
 RECAP_OPENING = "When we last left our intrepid adventurers,"
 # Chat call kinds, for per-kind request options (SCROLLKEEPER_LLM_EXTRA_BODY_BY_KIND). Schema calls
@@ -260,7 +262,7 @@ class LocalAIService:
                 [payload["session_notes_markdown"], "", payload["cinematic_summary_markdown"], ""]
             )
         combined = "\n".join(sections).strip() + "\n"
-        final_instructions = instructions + """
+        final_instructions = instructions + f"""
 Final synthesis requirements:
 - The source is recap text written from consecutive parts of the same session, in order.
 - Return one cohesive session-notes section and one cohesive cinematic summary.
@@ -268,8 +270,8 @@ Final synthesis requirements:
 - The session notes use the section layout above once, for the whole session: one overview, the
   party's status at the start of the first part, the scenes of all parts in order, and the losses,
   decisions and open threads of the whole session (drop threads a later part resolved).
-- The cinematic summary is one 700–900 word read-aloud recap of the whole session: tell its major
-  scenes across all parts in order, and end on the stakes left open at its end.
+- The cinematic summary is one read-aloud recap of the whole session, {RECAP_LENGTH}:
+  tell its major scenes across all parts in order, and end on the stakes left open at its end.
 - Do not structure output by phase/chunk/part/pass labels unless the players explicitly used those terms in-session.
 """
         return self._shorten_long_recap(self._summarize_part(final_instructions, combined, "final-from-parts"))
@@ -295,9 +297,9 @@ Final synthesis requirements:
 You edit a "Previously on…" recap of a tabletop RPG session that the game master will read aloud
 to open the next session. The recap below is too long.
 
-Rewrite it as `cinematic_summary_markdown`: 700–900 words (about five minutes aloud), 5–7
-paragraphs of epic, dramatic narration in the third person and past tense, by an omniscient
-bard-like narrator, vivid but plain enough to read aloud fluently. Begin with exactly "{RECAP_OPENING}".
+Rewrite it as `cinematic_summary_markdown`: {RECAP_LENGTH} of epic, dramatic
+narration in the third person and past tense, by an omniscient bard-like narrator, vivid but
+plain enough to read aloud fluently. Begin with exactly "{RECAP_OPENING}".
 Keep the major scenes in order (the fights, revelations, choices, and losses that mattered) and end
 on the unresolved stakes or cliffhanger. No headings, bullet lists, or citations. Keep a game
 number (a roll, damage, hit points) only when it is dramatic or matters to the story. Use only
@@ -388,9 +390,9 @@ a fight, notable damage (including damage from an ally), resources spent, and co
 points at the end of the session. Leave out routine checks and per-attack damage.
 
 `cinematic_summary_markdown`: a "Previously on…" recap that the game master will read aloud to
-open the next session. 700–900 words (about five minutes aloud), 5–7 paragraphs of epic, dramatic
-narration in the third person and past tense: an omniscient bard-like narrator, vivid but plain
-enough to read aloud fluently. Begin with exactly "{RECAP_OPENING}" and carry on from there into
+open the next session. {RECAP_LENGTH} of epic, dramatic narration in the
+third person and past tense: an omniscient bard-like narrator, vivid but plain enough to read
+aloud fluently. Begin with exactly "{RECAP_OPENING}" and carry on from there into
 this session's first scene. Tell the session's major scenes in order (the fights, revelations,
 choices, and losses that mattered), not a blow-by-blow. End on the unresolved stakes or cliffhanger
 that the next session picks up. No headings, bullet lists, or citations. Use a game number (a
