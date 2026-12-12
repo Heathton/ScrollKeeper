@@ -160,6 +160,11 @@ class CallKindTests(unittest.TestCase):
             settings = Settings.load()
         self.assertEqual(settings.llm_extra_body_by_kind, {"wiki_page": {"reasoning_effort": "low"}})
         self.assertEqual(settings.extraction_prompt_append, "Ignore pizza.")
+        self.assertEqual(settings.summary_background_entity_chars, 20000)
+        with patch.dict(os.environ, {**base, "SCROLLKEEPER_SUMMARY_BACKGROUND_ENTITY_CHARS": "50000"}, clear=False), patch(
+            "scrollkeeper.config.load_dotenv"
+        ):
+            self.assertEqual(Settings.load().summary_background_entity_chars, 50000)
         bad = {**base, "SCROLLKEEPER_LLM_EXTRA_BODY_BY_KIND": '{"wiki_page": "low"}'}
         with patch.dict(os.environ, bad, clear=False), patch("scrollkeeper.config.load_dotenv"):
             with self.assertRaises(RuntimeError):
@@ -219,6 +224,20 @@ class BackgroundTests(unittest.TestCase):
 
         self.assertIn("[Location] Zora Keep: The fortress", background)
         self.assertLess(background.count("Aaron"), 120, "the cap still applies")
+
+    def test_entity_cap_comes_from_the_setting(self) -> None:
+        current = self.storage.create_session(1, 2, 3, "Current")
+        for name in ("Alder", "Birch", "Cedar"):
+            self.storage.create_entity(1, "Location", name, short_description="A grove of old trees")
+        transcript = "Alder Birch Cedar Cedar Cedar"
+        wiki = CampaignWiki(self.storage, FakeLLM(), fake_settings(summary_background_entity_chars=45))
+        with self.assertLogs("scrollkeeper.wiki", "WARNING") as logs:
+            background = wiki.summary_background(1, current, transcript)
+        self.assertIn("Cedar", background)
+        self.assertNotIn("Alder", background)
+        self.assertIn("2 more entity lines left out", logs.output[0])
+        none = CampaignWiki(self.storage, FakeLLM(), fake_settings(summary_background_entity_chars=0))
+        self.assertNotIn("Cedar", none.summary_background(1, current, transcript))
 
     def test_mention_counts(self) -> None:
         varric = Entity(1, 1, "Character", "Varric Thane", aliases=["Varric"])

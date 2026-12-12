@@ -56,7 +56,8 @@ UNSPOKEN_NAME_TYPES = frozenset({"Quest", "Mystery"})
 # Size caps for the summary's background block (#41), in characters.
 BACKGROUND_RECAP_CHARS = 6000
 BACKGROUND_CARD_CHARS = 600
-# About 7K tokens; when more entities are named, the most-mentioned ones are kept.
+# Default for SCROLLKEEPER_SUMMARY_BACKGROUND_ENTITY_CHARS (about 7K tokens); when more entities
+# are named, the most-mentioned ones are kept.
 BACKGROUND_ENTITY_CHARS = 20000
 
 
@@ -197,7 +198,7 @@ class CampaignWiki:
         counts = mention_counts(others, transcript)
         # Most-mentioned first, so a cap drops the entities the session barely touched.
         others.sort(key=lambda e: -counts.get(e.id, 1))
-        return format_summary_background(recap, cards, others)
+        return format_summary_background(recap, cards, others, self.settings.summary_background_entity_chars)
 
     async def apply_extraction(
         self,
@@ -831,9 +832,15 @@ def previous_recap(session: Any) -> str:
     return f"{label}:\n{text}"
 
 
-def format_summary_background(recap: str, cards: list[tuple[str, str, str]], entities: list[Entity]) -> str:
+def format_summary_background(
+    recap: str,
+    cards: list[tuple[str, str, str]],
+    entities: list[Entity],
+    entity_chars: int = BACKGROUND_ENTITY_CHARS,
+) -> str:
     """The summary's background block. `cards` are (name, short description, page markdown) of
-    the player characters; a card keeps the page's opening paragraph, without citations."""
+    the player characters; a card keeps the page's opening paragraph, without citations.
+    `entities` (in priority order) fill at most `entity_chars` characters."""
     sections = []
     if recap:
         sections.append(f"Previous session's recap:\n{recap}")
@@ -852,8 +859,14 @@ def format_summary_background(recap: str, cards: list[tuple[str, str, str]], ent
     lines, size = [], 0
     for entity in described:
         line = f"- {entity_header(entity)}: {entity.short_description}"
-        if size + len(line) > BACKGROUND_ENTITY_CHARS:
-            log.info("Summary background: %s more entity lines left out", len(described) - len(lines))
+        if size + len(line) > entity_chars:
+            # A warning, so dropped entities are easy to find in the logs.
+            log.warning(
+                "Summary background: %s more entity lines left out (cap %s characters; raise "
+                "SCROLLKEEPER_SUMMARY_BACKGROUND_ENTITY_CHARS to include them)",
+                len(described) - len(lines),
+                entity_chars,
+            )
             break
         lines.append(line)
         size += len(line) + 1

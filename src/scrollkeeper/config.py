@@ -85,6 +85,8 @@ class Settings:
     # Operator instructions appended to the summary and fact-extraction system prompts.
     summary_prompt_append: str = ""
     extraction_prompt_append: str = ""
+    # Characters of wiki entity lines in the summary's background block (0 leaves them out).
+    summary_background_entity_chars: int = 20000
 
     @classmethod
     def load(cls) -> "Settings":
@@ -121,6 +123,9 @@ class Settings:
             llm_extra_body_by_kind=_extra_body_by_kind_env("SCROLLKEEPER_LLM_EXTRA_BODY_BY_KIND"),
             summary_prompt_append=_optional_env("SCROLLKEEPER_SUMMARY_PROMPT_APPEND"),
             extraction_prompt_append=_optional_env("SCROLLKEEPER_EXTRACTION_PROMPT_APPEND"),
+            summary_background_entity_chars=int(
+                _optional_env("SCROLLKEEPER_SUMMARY_BACKGROUND_ENTITY_CHARS") or 20000
+            ),
         )
 
     def validate(self) -> None:
@@ -137,6 +142,8 @@ class Settings:
         if missing:
             joined = ", ".join(missing)
             raise RuntimeError(f"Missing required environment variables: {joined}")
+        if self.summary_background_entity_chars < 0:
+            raise RuntimeError("SCROLLKEEPER_SUMMARY_BACKGROUND_ENTITY_CHARS must be 0 or more")
         if self.embed_model not in EMBEDDING_MODELS:
             raise RuntimeError(
                 f"SCROLLKEEPER_EMBED_MODEL={self.embed_model!r} is not supported; use one of: "
