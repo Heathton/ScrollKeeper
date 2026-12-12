@@ -12,9 +12,10 @@ import urllib.request
 from pathlib import Path
 
 RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models"
+# Upstream replaced this archive in place on 2026-11-07 (re-export; same WER on LibriSpeech, #44).
 PARAKEET = (
     f"{RELEASES}/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2",
-    "157c157bc51155e03e37d2466522a3a737dd9c72bb25f36eb18912964161e1ad",
+    "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714",
 )
 SILERO_VAD = (
     f"{RELEASES}/silero_vad.onnx",
