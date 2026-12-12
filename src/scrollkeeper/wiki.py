@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from .config import Settings
 from .llm import LocalAIService, split_transcript_chunks
-from .models import DuplicateCandidate, Entity, Fact, Page, WikiChangeReport, normalize_name
+from .models import DuplicateCandidate, Entity, Fact, Page, WikiChangeReport, normalize_name, session_date
 from .storage import Storage
 
 if TYPE_CHECKING:
@@ -53,6 +53,10 @@ CITATION_RE = re.compile(r"\[(F\d+(?:\s*,\s*F\d+)*)\]")
 # Entity types whose names are descriptive titles ("Recover Varric's Ledger"), not words spoken at
 # the table, so they are left out of the spelling glossary.
 UNSPOKEN_NAME_TYPES = frozenset({"Quest", "Mystery"})
+# Size caps for the summary's background block (#41), in characters.
+BACKGROUND_RECAP_CHARS = 6000
+BACKGROUND_CARD_CHARS = 600
+BACKGROUND_ENTITY_CHARS = 6000
 
 
 @dataclass(slots=True)
@@ -168,6 +172,28 @@ class CampaignWiki:
         return spelling_glossary(
             self.storage.list_entities(campaign_id), self.storage.list_registered_characters(campaign_id)
         )
+
+    def summary_background(self, campaign_id: int, session_id: int, transcript: str) -> str:
+        """Background for the session summary (blocking; #41): the previous session's recap, a
+        card per registered player character, and one line per other entity the transcript
+        names. Context for who is who, not a source of events."""
+        previous = self.storage.previous_summarized_session(campaign_id, session_id)
+        recap = previous_recap(previous) if previous is not None else ""
+        entities = self.storage.list_entities(campaign_id)
+        cards = []
+        pc_ids = set()
+        for name in self.storage.list_registered_characters(campaign_id):
+            matches = self.storage.find_entities_by_name(campaign_id, name)
+            if not matches:
+                cards.append((name, "", ""))
+                continue
+            entity = matches[0]
+            pc_ids.add(entity.id)
+            page = self.storage.get_page(entity.id)
+            cards.append((entity.canonical_name, entity.short_description, page.markdown if page else ""))
+        mentioned = mentioned_entity_ids(entities, transcript)
+        others = [e for e in entities if e.id in mentioned and e.id not in pc_ids]
+        return format_summary_background(recap, cards, others)
 
     async def apply_extraction(
         self,
@@ -631,6 +657,14 @@ PAGE_LAYOUTS: dict[str, Layout] = {
             ("Status", f"alive, dead or missing; current location; {_STATUS_RULE}"),
         ],
     ),
+    "Creature": (
+        "what kind of creature it is, and who summoned or owns it or where it was met",
+        [
+            ("Appearance & Abilities", "how it looks and what it was seen to do"),
+            ("History", "what happened involving it, in session order"),
+            ("Status", f"alive, dead, dismissed or free; who controls it; {_STATUS_RULE}"),
+        ],
+    ),
     "Faction": (
         "what the faction is, its purpose, and where it is based",
         [
@@ -771,6 +805,58 @@ def spelling_glossary(entities: list[Entity], registered_characters: list[str]) 
             names.setdefault(normalize_name(name), name.strip())
     names.pop("", None)
     return sorted(names.values(), key=str.casefold)
+
+
+def previous_recap(session: Any) -> str:
+    """`Session <n> (<date>):` and the read-aloud recap of a summarized session (its notes if it
+    has no recap section, e.g. an imported journal recap); "" if the file can't be read."""
+    try:
+        text = Path(session["summary_path"]).read_text(encoding="utf-8")
+    except (OSError, TypeError):
+        log.warning("Could not read the summary of session %s for the background", session["id"])
+        return ""
+    _, marker, recap = text.partition("# Cinematic Summary")
+    text = (recap if marker else text).strip()
+    if not text:
+        return ""
+    if len(text) > BACKGROUND_RECAP_CHARS:
+        cut = text.rfind("\n\n", 0, BACKGROUND_RECAP_CHARS)
+        text = text[: cut if cut > 0 else BACKGROUND_RECAP_CHARS].rstrip() + "\n[...]"
+    date = session_date(session["started_at"], imported=session["journal_id"] is not None)
+    label = f"Session {session['number']}" + (f" ({date})" if date else "")
+    return f"{label}:\n{text}"
+
+
+def format_summary_background(recap: str, cards: list[tuple[str, str, str]], entities: list[Entity]) -> str:
+    """The summary's background block. `cards` are (name, short description, page markdown) of
+    the player characters; a card keeps the page's opening paragraph, without citations."""
+    sections = []
+    if recap:
+        sections.append(f"Previous session's recap:\n{recap}")
+    if cards:
+        lines = []
+        for name, description, markdown in cards:
+            opening = " ".join(_strip_citations(markdown.split("\n## ", 1)[0]).split())
+            if markdown.lstrip().startswith("## "):
+                opening = ""
+            text = " ".join(part for part in (description, opening) if part and part != "Player character")
+            if len(text) > BACKGROUND_CARD_CHARS:
+                text = text[: BACKGROUND_CARD_CHARS].rsplit(" ", 1)[0] + " [...]"
+            lines.append(f"- {name}: {text}" if text else f"- {name}")
+        sections.append("Player characters:\n" + "\n".join(lines))
+    lines, size = [], 0
+    for entity in entities:
+        if not entity.short_description:
+            continue
+        line = f"- {entity_header(entity)}: {entity.short_description}"
+        if size + len(line) > BACKGROUND_ENTITY_CHARS:
+            log.info("Summary background: %s more entity lines left out", len(entities) - len(lines))
+            break
+        lines.append(line)
+        size += len(line) + 1
+    if lines:
+        sections.append("People, creatures, places and things named in this session (from the wiki):\n" + "\n".join(lines))
+    return "\n\n".join(sections)
 
 
 def format_entity_index(entities: list[Entity], text: str) -> str:

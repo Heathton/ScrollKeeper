@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import uuid
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Sequence
@@ -11,7 +10,7 @@ from typing import Any, Awaitable, Callable, Sequence
 import requests
 
 from .config import Settings
-from .models import ENTITY_TYPES, QUEST_STATUSES, TimedText, TranscriptionResult
+from .models import ENTITY_TYPES, INDEX_LINE_RE, QUEST_STATUSES, TimedText, TranscriptionResult
 from .transcript import TranscriptLine, render_compact, split_at_pauses
 
 
@@ -35,6 +34,19 @@ CHARS_PER_TOKEN = 3.0
 # The cinematic recap is read aloud at the next session (700-900 words asked, #36); a longer one
 # gets one retry to shorten it.
 RECAP_MAX_WORDS = 1000
+# Every read-aloud recap starts with these words (#41).
+RECAP_OPENING = "When we last left our intrepid adventurers,"
+# Chat call kinds, for per-kind request options (SCROLLKEEPER_LLM_EXTRA_BODY_BY_KIND). Schema calls
+# use their schema name.
+CALL_KINDS = (
+    "session_summary",
+    "session_recap",
+    "fact_extraction",
+    "journal_extraction",
+    "entity_match",
+    "wiki_page",
+    "answer",
+)
 
 
 class LocalAIService:
@@ -48,6 +60,13 @@ class LocalAIService:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._context_tokens: int | None = None
+        unknown = sorted(set(settings.llm_extra_body_by_kind) - set(CALL_KINDS))
+        if unknown:
+            log.warning(
+                "SCROLLKEEPER_LLM_EXTRA_BODY_BY_KIND has unknown call kinds %s (known: %s)",
+                ", ".join(unknown),
+                ", ".join(CALL_KINDS),
+            )
 
     async def transcribe_track(self, audio_path: Path) -> TranscriptionResult:
         """Transcribe one whole speaker track (can be hours long; see SCROLLKEEPER_STT_TIMEOUT_SECONDS).
@@ -66,17 +85,22 @@ class LocalAIService:
         note: str = "",
         glossary: Sequence[str] = (),
         on_wait: WaitNotifier | None = None,
+        background: str = "",
     ) -> dict[str, Any]:
-        """Session notes + cinematic recap, from the transcript only (no prior notes, see #7).
+        """Session notes + cinematic recap of the events in this transcript.
 
-        `glossary` is a list of campaign names, used only to correct their spelling. A transcript
-        too long for the model's context is summarized in parts cut at pauses, then combined.
+        `glossary` is a list of campaign names, used only to correct their spelling. `background`
+        (the previous recap, player-character cards, wiki lines for entities named in the
+        transcript; see `CampaignWiki.summary_background`) is context for who is who, never a
+        source of events (#41). A transcript too long for the model's context is summarized in
+        parts cut at pauses, then combined.
         """
         return await self._run_blocking(
             self._summarize_session_sync,
             lines,
             note,
             glossary,
+            background,
             on_wait=on_wait,
             wait_message="Waking the inference box, this can take a few minutes...",
         )
@@ -210,8 +234,9 @@ class LocalAIService:
         lines: list[TranscriptLine],
         note: str = "",
         glossary: Sequence[str] = (),
+        background: str = "",
     ) -> dict[str, Any]:
-        instructions = self._build_summary_instructions(glossary)
+        instructions = self._build_summary_instructions(glossary, background)
         transcript = render_compact(lines, note)
         budget = self._summary_budget_chars(instructions)
         if len(transcript) <= budget:
@@ -240,6 +265,9 @@ Final synthesis requirements:
 - The source is recap text written from consecutive parts of the same session, in order.
 - Return one cohesive session-notes section and one cohesive cinematic summary.
 - The session notes keep the full detail of every part.
+- The session notes use the section layout above once, for the whole session: one overview, the
+  party's status at the start of the first part, the scenes of all parts in order, and the losses,
+  decisions and open threads of the whole session (drop threads a later part resolved).
 - The cinematic summary is one 700–900 word read-aloud recap of the whole session: tell its major
   scenes across all parts in order, and end on the stakes left open at its end.
 - Do not structure output by phase/chunk/part/pass labels unless the players explicitly used those terms in-session.
@@ -253,6 +281,7 @@ Final synthesis requirements:
         normalized = self._normalize_summary_payload(payload)
         if not self._summary_has_content(normalized):
             raise RuntimeError(f"The LLM returned an empty summary ({stage_label}).")
+        normalized["cinematic_summary_markdown"] = ensure_recap_opening(normalized["cinematic_summary_markdown"])
         return normalized
 
     def _shorten_long_recap(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -262,22 +291,23 @@ Final synthesis requirements:
         if words <= RECAP_MAX_WORDS:
             return payload
         log.warning("Cinematic recap is %s words (limit %s); asking for a shorter one", words, RECAP_MAX_WORDS)
-        instructions = """
+        instructions = f"""
 You edit a "Previously on…" recap of a tabletop RPG session that the game master will read aloud
 to open the next session. The recap below is too long.
 
 Rewrite it as `cinematic_summary_markdown`: 700–900 words (about five minutes aloud), 5–7
-paragraphs of epic, dramatic narration in past tense, by an omniscient bard-like narrator, vivid
-but plain enough to read aloud fluently. Keep the major scenes in order (the fights, revelations,
-choices, and losses that mattered) and end on the unresolved stakes or cliffhanger. No headings,
-bullet lists, or citations. Use only facts from the recap.
+paragraphs of epic, dramatic narration in the third person and past tense, by an omniscient
+bard-like narrator, vivid but plain enough to read aloud fluently. Begin with exactly "{RECAP_OPENING}".
+Keep the major scenes in order (the fights, revelations, choices, and losses that mattered) and end
+on the unresolved stakes or cliffhanger. No headings, bullet lists, citations, or numbers from the
+game (dice rolls, damage, hit points). Use only events from the recap.
 """
         try:
             reply = self._chat_schema_sync(instructions, f"Recap:\n{recap}", "session_recap", RECAP_SCHEMA)
         except RuntimeError as exc:
             log.warning("Could not shorten the cinematic recap; keeping the long one: %s", exc)
             return payload
-        shorter = str(reply.get("cinematic_summary_markdown", "")).strip()
+        shorter = ensure_recap_opening(str(reply.get("cinematic_summary_markdown", "")).strip())
         if not self._summary_has_content({**payload, "cinematic_summary_markdown": shorter}):
             log.warning("The shortened cinematic recap was empty; keeping the long one")
             return payload
@@ -330,18 +360,59 @@ bullet lists, or citations. Use only facts from the recap.
         )
         return DEFAULT_CONTEXT_TOKENS
 
-    def _build_summary_instructions(self, glossary: Sequence[str] = ()) -> str:
-        base = """
-You are a campaign chronicler for a tabletop RPG.
+    def _build_summary_instructions(self, glossary: Sequence[str] = (), background: str = "") -> str:
+        base = f"""
+You are the chronicler of a tabletop RPG campaign. You write up one session from its transcript.
 
-Write two Markdown fields:
-- `session_notes_markdown`: practical session notes (events, decisions, discoveries, loot, open threads).
-- `cinematic_summary_markdown`: a "Previously on…" recap that the game master will read aloud to open the next session. 700–900 words (about five minutes aloud), 5–7 paragraphs of epic, dramatic narration in past tense: an omniscient bard-like narrator, vivid but plain enough to read aloud fluently. Tell the session's major scenes in order (the fights, revelations, choices, and losses that mattered), not a blow-by-blow. End on the unresolved stakes or cliffhanger that the next session picks up. No headings, bullet lists, or citations.
+How this table plays:
+{_TABLE_RULES}
+
+Write two Markdown fields.
+
+`session_notes_markdown`: practical notes for the game master and players. Use these `##`
+sections, in this order, and leave one out only when nothing in the session belongs in it:
+- `## Session Overview`: two to four sentences: where the session began, what it was about, and
+  where it ended.
+- `## Party Status at Start`: where the party was and who was there when the session began, and
+  any condition, injury or ongoing effect the transcript shows them carrying in.
+- One `## <scene title>` section per major scene, in order: what happened, what was learned or
+  found (including loot), and how it ended.
+- `## Losses & Costs`: harm taken and resources spent that matter later (a summon used, item
+  charges, a spell or ability that only recovers with rest or dawn, gold, an ally lost).
+- `## Decisions`: the choices the party made, and what they chose against when that was said.
+- `## Open Threads`: unresolved questions, promises, threats and leads for the next session.
+Mechanics in the notes: record outcomes and consequences. Give a roll or damage number only when
+it changed the story or carries into the next session: a critical hit or failed save that decided
+a fight, notable damage (including damage from an ally), resources spent, and conditions or hit
+points at the end of the session. Leave out routine checks and per-attack damage.
+
+`cinematic_summary_markdown`: a "Previously on…" recap that the game master will read aloud to
+open the next session. 700–900 words (about five minutes aloud), 5–7 paragraphs of epic, dramatic
+narration in the third person and past tense: an omniscient bard-like narrator, vivid but plain
+enough to read aloud fluently. Begin with exactly "{RECAP_OPENING}" and carry on from there into
+this session's first scene. Tell the session's major scenes in order (the fights, revelations,
+choices, and losses that mattered), not a blow-by-blow. End on the unresolved stakes or cliffhanger
+that the next session picks up. No headings, bullet lists, citations, or numbers from the game
+(dice rolls, damage, hit points, spell levels).
+- You may add sensory colour: sights, sounds, smells, weather and mood.
+- Never add an action, thought, feeling, motive or outcome that the transcript does not show.
+- Quote dialogue only if someone actually said it in the transcript (you may fix speech-to-text
+  errors in it).
 
 Rules:
-- Use only the provided session transcript as the source of truth.
-- Do not invent facts.
+- This session's transcript is the only source of events. Do not invent facts.
 - Never return placeholders like "No session notes available." or "No cinematic summary available.".
+"""
+        if background:
+            base += f"""
+Background, from earlier sessions and the campaign wiki (context only):
+{background}
+
+- Use the background to know who and what the transcript refers to (who each player character
+  is, what a creature, person or place is) and to understand references to earlier events.
+- Narrate and note only what happens in this session's transcript. Do not retell earlier events
+  as if they happened this session; mention one only where the transcript itself brings it up.
+- Where the background and the transcript disagree, follow the transcript.
 """
         if glossary:
             names = "\n".join(f"- {name}" for name in glossary)
@@ -354,9 +425,8 @@ spellings of names in this campaign:
   write the name as spelled in the list.
 - The list is only a spelling aid: do not mention a name unless the transcript refers to it.
 """
-        prompt_append = os.getenv("SCROLLKEEPER_SUMMARY_PROMPT_APPEND", "").strip()
-        if prompt_append:
-            base += f"\n\nAdditional project instructions:\n{prompt_append}\n"
+        if self.settings.summary_prompt_append:
+            base += f"\n\nAdditional project instructions:\n{self.settings.summary_prompt_append}\n"
         return base
 
     def _normalize_summary_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -406,11 +476,14 @@ Rules:
   new entity for that name.
 - Players speak as their characters; the speaker name is the character's name, and player
   characters are in the index. The game master and the players themselves are not entities.
+{_TABLE_RULES}
 - Keep claims, rumours and lies as claims: "Sela says the ledger names the killer", not "the
   ledger names the killer". Do not turn a guess or an accusation into a fact.
 - Do not give an entity a title or role that the transcript gives to someone else.
 - Do not invent facts. If unsure, leave it out. Empty arrays are fine.
 """
+        if self.settings.extraction_prompt_append:
+            instructions += f"\nAdditional project instructions:\n{self.settings.extraction_prompt_append}\n"
         prompt = f"Known entities:\n{entity_index or '(none yet)'}\n\nTranscript part:\n{transcript_chunk}"
         payload = self._chat_schema_sync(instructions, prompt, "fact_extraction", FACT_EXTRACTION_SCHEMA)
         return normalize_extraction_payload(payload)
@@ -543,17 +616,20 @@ Rules:
                 {"role": "system", "content": instructions},
                 {"role": "user", "content": f"Question: {question}\n\nSources:\n{sources}"},
             ],
+            kind="answer",
         )
 
     def _chat_sync(
         self,
         messages: list[dict[str, str]],
         response_format: dict[str, Any] | None = None,
+        kind: str = "",
     ) -> str:
         body: dict[str, Any] = {
-            # Server-specific options first (e.g. disabling a reasoning model's thinking phase);
-            # the fields below always win.
-            **getattr(self.settings, "llm_extra_body", {}),
+            # Server-specific options first (e.g. a reasoning model's effort level), then this
+            # call kind's overrides (#41); the fields below always win.
+            **self.settings.llm_extra_body,
+            **self.settings.llm_extra_body_by_kind.get(kind, {}),
             "model": self.settings.llm_model,
             "stream": False,
             "messages": messages,
@@ -595,7 +671,7 @@ Rules:
         last_error: Exception | None = None
         for attempt in range(1, 3):
             try:
-                payload = json.loads(self._chat_sync(messages, response_format=response_format))
+                payload = json.loads(self._chat_sync(messages, response_format=response_format, kind=schema_name))
                 if isinstance(payload, dict):
                     return payload
                 last_error = ValueError(f"{schema_name} response is not a JSON object")
@@ -605,11 +681,28 @@ Rules:
         raise RuntimeError(f"Could not get a valid {schema_name} response from the LLM.") from last_error
 
 
+# How the table plays, for the summary and transcript fact extraction (#41).
+_TABLE_RULES = """- The game master (the speaker labelled `Dungeon Master`, `DM` or `GM`) narrates the world:
+  their descriptions of places, creatures and people, what NPCs say, and the results of actions
+  are authoritative.
+- Players also talk out of character: banter, running jokes, rules questions and real-life talk.
+  These are not events in the story, and a joke about something is not a description of it.
+- A player's guess, plan or theory stays a guess until the game master confirms it or the
+  outcome shows it ("I think it's a mimic" does not make it a mimic).
+- When a player's nickname for something differs from the game master's description of it, use
+  the game master's description.
+- A declared attack, spell or check is an attempt; the game master's narration says whether it
+  worked and who it affected."""
+
 # Entity rules shared by transcript and journal fact extraction.
 _ENTITY_RULES = f"""- A new entity's `name` is the fullest proper name used (e.g. "Varric Thane"), not a nickname
   or title; put nicknames and titles ("Old Varric", "Lord Thane") in `aliases`.
 - New entity `type` is one of: {", ".join(ENTITY_TYPES)}. Record plot events as facts on the
   entities involved, not as entities.
+- A Creature is a monster, beast or other creature that is not a person: a monster the party
+  meets or fights, a summoned or conjured creature, a familiar, a mount or an animal companion.
+  Use Character for people (NPCs and player characters, human or not) who speak and have their
+  own story. Record who summoned or owns a creature on the creature.
 - A Quest is a task, job or goal the party is offered or takes on (e.g. "Recover Varric's
   Ledger"); name it with a short imperative title. Record its giver, objective, reward and every
   status change (offered, accepted, progress, completed, failed, abandoned) as facts on the Quest
@@ -729,8 +822,33 @@ PAGE_SCHEMA: dict[str, Any] = {
 }
 
 
+def ensure_recap_opening(recap: str) -> str:
+    """Start the read-aloud recap with `RECAP_OPENING` when the model left it out."""
+    if not recap or recap.casefold().startswith(RECAP_OPENING.casefold()):
+        return recap
+    log.warning("The cinematic recap does not start with the fixed opening; adding it")
+    first, _, rest = recap.partition(" ")
+    if first in {"The", "A", "An", "In", "At", "On", "As", "With", "Under", "Beneath", "After", "Before"}:
+        recap = f"{first.lower()} {rest}" if rest else first.lower()
+    return f"{RECAP_OPENING} {recap}"
+
+
+def _entity_ref(value: Any) -> str:
+    """An entity reference, with an entity-index line the model copied (`#12 [Character] Name`)
+    turned back into its `#12` (#41)."""
+    ref = str(value or "").strip()
+    match = INDEX_LINE_RE.match(ref)
+    return f"#{match.group(1)}" if match else ref
+
+
+def _is_name(value: str) -> bool:
+    return bool(value) and not INDEX_LINE_RE.match(value)
+
+
 def normalize_extraction_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Drop malformed items so callers can rely on the schema's shape."""
+    """Drop malformed items so callers can rely on the schema's shape. Names and aliases copied
+    from the entity index (`#12 [Character] Name`) are dropped; references in that form are
+    turned back into `#12`."""
 
     def items(key: str) -> list[dict[str, Any]]:
         value = payload.get(key)
@@ -740,34 +858,34 @@ def normalize_extraction_payload(payload: dict[str, Any]) -> dict[str, Any]:
     for item in items("new_entities"):
         name = str(item.get("name", "")).strip()
         entity_type = str(item.get("type", "")).strip()
-        if not name or entity_type not in ENTITY_TYPES:
+        if not _is_name(name) or entity_type not in ENTITY_TYPES:
             continue
         aliases = item.get("aliases") if isinstance(item.get("aliases"), list) else []
         new_entities.append(
             {
                 "name": name,
                 "type": entity_type,
-                "aliases": [str(alias).strip() for alias in aliases if str(alias).strip()],
+                "aliases": [str(alias).strip() for alias in aliases if _is_name(str(alias).strip())],
                 "short_description": str(item.get("short_description", "")).strip(),
             }
         )
     facts = []
     for item in items("facts"):
-        entity = str(item.get("entity", "")).strip()
+        entity = _entity_ref(item.get("entity"))
         text = str(item.get("text", "")).strip()
         if entity and text:
             facts.append({"entity": entity, "text": text, "timestamp": str(item.get("timestamp", "")).strip()})
     alias_updates = []
     for item in items("alias_updates"):
-        entity = str(item.get("entity", "")).strip()
+        entity = _entity_ref(item.get("entity"))
         alias = str(item.get("alias", "")).strip()
-        if entity and alias:
+        if entity and _is_name(alias):
             alias_updates.append({"entity": entity, "alias": alias})
     name_reveals = []
     for item in items("name_reveals"):
-        entity = str(item.get("entity", "")).strip()
+        entity = _entity_ref(item.get("entity"))
         name = str(item.get("name", "")).strip()
-        if entity and name:
+        if entity and _is_name(name):
             name_reveals.append({"entity": entity, "name": name})
     return {
         "new_entities": new_entities,

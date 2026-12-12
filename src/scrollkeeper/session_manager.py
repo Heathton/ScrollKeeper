@@ -505,9 +505,19 @@ class SessionManager:
         # Written before the summary, so a failed LLM step still leaves a readable transcript.
         await asyncio.to_thread(self._write_output, transcript_path, transcript_markdown)
         glossary = await asyncio.to_thread(self.wiki.spelling_glossary, session.campaign_id)
-        log.info("Generating summary for session %s (%s names in the spelling glossary)", session.session_id, len(glossary))
+        background = await asyncio.to_thread(
+            self.wiki.summary_background, session.campaign_id, session.session_id, transcript_markdown
+        )
+        log.info(
+            "Generating summary for session %s (%s names in the spelling glossary, %s characters of background)",
+            session.session_id,
+            len(glossary),
+            len(background),
+        )
         self._set_status(guild_id, "processing", session.number, "Writing the session summary.")
-        summary_payload = await self.llm.summarize_session(lines, note, glossary, on_wait=notify)
+        summary_payload = await self.llm.summarize_session(
+            lines, note, glossary, on_wait=notify, background=background
+        )
         session_notes = summary_payload["session_notes_markdown"].strip()
         cinematic = summary_payload["cinematic_summary_markdown"].strip()
 

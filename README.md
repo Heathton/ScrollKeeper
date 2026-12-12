@@ -48,7 +48,7 @@ Everything people read names a session by its number in the campaign and the dat
 
 Entities are referred to by `#id`, name or alias. Put names with spaces in quotes when another argument follows (`!merge-entity "Lord Varric" Varric`).
 
-- `!entities [type]`: list entities (types: Character, Faction, Location, Item, Mystery, PointOfInterest, Quest) with fact counts
+- `!entities [type]`: list entities (types: Character, Creature, Faction, Location, Item, Mystery, PointOfInterest, Quest) with fact counts
 - `!entity <name>`: show an entity's page and the facts it cites (fact ids `F12`, with session and transcript time)
 - `!merge-entity <from> <into>`: merge a duplicate; its facts move over and its names become aliases
 - `!rename-entity <entity> <new name>`: change the canonical name (the old name stays as an alias)
@@ -66,6 +66,7 @@ Pages follow a fixed layout per type (`PAGE_LAYOUTS` in `src/scrollkeeper/wiki.p
 |---|---|
 | Character | Appearance & Personality, Relationships, History, Status |
 | Player character (registered) | Relationships, History |
+| Creature | Appearance & Abilities, History, Status |
 | Faction | Members & Leadership, Allies & Enemies, Activities, Relationship with the Party |
 | Location | Notable Places, Notable People, History, Current State |
 | Item | Properties & Effects, Provenance, History |
@@ -82,6 +83,8 @@ How the bot decides whether someone or something is already known:
 - A name that matches several entities is reported instead of being guessed silently.
 - When a described entity's real name is revealed ("the harbour master was Aldous Penn"), the entity is renamed and the old label becomes an alias.
 - Names registered with `!register-character` become Character entities, so player characters always exist.
+- Monsters, beasts, summoned creatures, familiars and mounts are **Creature** entities; people (NPCs and player characters, human or not) are Characters. Entities filed before the Creature type existed keep their old type.
+- An entity reference or alias copied from the index format (`#12 [Character] Name`) is turned back into `#12` or dropped, never stored as a name.
 
 ## Importing a VTT journal
 
@@ -94,7 +97,7 @@ Folder rules decide what each entry becomes. The first matching rule wins:
 | `session` | A dated session recap becomes a **session** with the recap as its summary and no audio. Its facts are extracted like a recorded session's and cite it; search finds it like any session summary. The date comes from the entry name (`09/13/2026`, `09-30-2024`), and the folder's year wins when they disagree. | `Session Notes` |
 | `entity` | One wiki entity named after the entry, of the rule's type. A short entry (up to 400 characters) is one fact as written; a longer one is split into facts by the LLM, which can also refine the type (a named ship filed under NPCs becomes an Item) and record facts about other entities it mentions. | `NPC` (Character), `Locations` (Location), `Magic Items` (Item), `Rifts` and `Monster Lairs` (PointOfInterest) |
 | `document` | Lore text (letters, legends, plot hooks): facts are extracted onto the entities it is about, with no entity of its own. | `Story Plothook` |
-| `name` | An entity with no facts: a name for the entity index and the speech-to-text spelling list. | `Creatures`, `Bosses and Avatars`, `Characters`, and character sheets at the top level |
+| `name` | An entity with no facts: a name for the entity index and the speech-to-text spelling list. | `Creatures` (Creature), `Bosses and Avatars`, `Characters`, and character sheets at the top level |
 | `skip` | Not imported. | `Chapter …`, `Welcome to Eberron`, `Supplemental Material`, `Forgotten Relics Adventure`, `Descent into Avernus Rollable Tables Add-on`, `START HERE …`, `Player Art Handouts` (published setting, rules and adventure text, and image handouts) |
 
 Entries in folders no rule matches are skipped and listed in the report, so you can opt them in. Archived entries are skipped, and so are entries with no text after the HTML is removed, unless they are character sheets (which still name someone). `gmnotes` are imported like `notes`. Rules match a folder and everything inside it, case-insensitively, with `*` as a wildcard; `""` is the top level. Add your own rules, checked before the defaults, in `SCROLLKEEPER_JOURNAL_RULES`:
@@ -151,10 +154,12 @@ Optional:
 - `SCROLLKEEPER_SPOOL_DIR=`: where tracks are written while recording. Empty (the default) records straight into `data/sessions/`. Set it to a fast local disk when `SCROLLKEEPER_DATA_DIR` is on network storage; tracks move to the archive when processing starts. It must be **persistent** (for example a local-path volume, not an `emptyDir`), or a restart during a session loses its audio. Speech-to-text scratch files also go here (otherwise the system temp directory).
 - `SCROLLKEEPER_AUDIO_RETENTION_DAYS=0`: delete a session's audio this many days after its summary was written (`0` keeps audio forever). Transcripts, summaries and the wiki are kept; `!reprocess-llm` still works, `!reprocess-session` does not.
 - `SCROLLKEEPER_LLM_EXTRA_BODY=`: a JSON object merged into every chat request for server-specific options, such as a reasoning model's effort level. See [Recommended models and settings](#recommended-models-and-settings).
+- `SCROLLKEEPER_LLM_EXTRA_BODY_BY_KIND=`: per-call overrides, a JSON object of call kind to JSON object, merged over `SCROLLKEEPER_LLM_EXTRA_BODY` (top-level keys replace it). Kinds: `session_summary`, `session_recap` (the shorten-the-recap retry), `fact_extraction`, `journal_extraction`, `entity_match`, `wiki_page`, `answer`. For example, `{"wiki_page": {"reasoning_effort": "low"}}` keeps the summary and extraction at the shared level and makes page rewrites cheaper.
 - `SCROLLKEEPER_WAIT_NOTICE_SECONDS=20`: if a request takes longer than this and the LLM server doesn't answer a quick `GET /models` (it is cold-starting, not just busy), the bot posts a "waking the inference box" notice in the Discord channel.
 - `SCROLLKEEPER_HEALTH_PORT=8080`: serves `GET /healthz` for Kubernetes liveness probes and `GET /metrics` for monitoring (`0` disables both). `/healthz` returns 503 if the bot's event loop has stalled for over a minute. `/metrics` is a small Prometheus text endpoint with the session processing state: how long each session has been in `processing` and its attempt count (a run that keeps dying and re-queueing keeps ageing), the number of sessions recording/processing, and event-loop liveness. Both endpoints answer from a probe thread, so they stay up during an event-loop stall.
 - `SCROLLKEEPER_LLM_CONTEXT_TOKENS=`: the chat model's context length in tokens. Empty (the default) reads it from the server (`max_model_len` on vLLM's `GET /v1/models`), else assumes 32,768. The summary is written in one pass when the transcript fits (a quarter of the context, at least 8k tokens, stays free for the reply). A longer transcript is split into equal-sized parts, each cut at the longest pause near its target size so scenes stay whole; the parts are summarized and then combined. This replaces `SCROLLKEEPER_SUMMARY_SINGLE_PASS_MAX_CHARS` and `SCROLLKEEPER_SUMMARY_CHUNK_CHARS`, which are ignored now.
 - `SCROLLKEEPER_SUMMARY_PROMPT_APPEND=` appends your own instructions to the summary system prompt.
+- `SCROLLKEEPER_EXTRACTION_PROMPT_APPEND=` appends your own instructions to the transcript fact-extraction system prompt (for example, how your table marks out-of-character talk).
 - `SCROLLKEEPER_EXTRACT_CHUNK_CHARS=24000` sets the transcript chunk size for campaign fact extraction (each chunk is sent with the entity index).
 - `SCROLLKEEPER_WIKI_EXPORT=1` writes the Obsidian-style export to `data/wiki/` after wiki changes (`0` disables).
 - `SCROLLKEEPER_JOURNAL_RULES=`: folder rules for `!import-journal`, checked before the defaults (a JSON array; see [Importing a VTT journal](#importing-a-vtt-journal)).
@@ -164,7 +169,13 @@ Optional:
 
 Summaries, fact extraction and page rewrites request schema-enforced JSON (`response_format: {"type": "json_schema"}`), which vLLM and other OpenAI-compatible servers support. A failed request (a transport error or unparseable reply) is retried once.
 
-Speech-to-text often misspells campaign names. The summary prompt carries a spelling list (registered character names, plus wiki entity names and aliases; quest and mystery titles are left out) and asks the model to correct likely mis-transcriptions to those spellings. It holds names only, so summaries still come from the session's transcript alone. Fact extraction already sees the same names in its entity index and gets the same instruction.
+Speech-to-text often misspells campaign names. The summary prompt carries a spelling list (registered character names, plus wiki entity names and aliases; quest and mystery titles are left out) and asks the model to correct likely mis-transcriptions to those spellings. Fact extraction already sees the same names in its entity index and gets the same instruction.
+
+The summary prompt also carries a **background** block, labelled as context only: the previous session's read-aloud recap, a card for each registered player character (its wiki description and page opening), and the one-line wiki description of every other entity the transcript names. It tells the model who is who; the model is told to narrate and note only what happens in this session's transcript. Each part is size-capped.
+
+Both the summary and fact-extraction prompts explain how the table plays: the game master's narration is authoritative, out-of-character banter and running jokes are not events, a player's guess stays a guess until the game master confirms it, and the game master's description wins over a player's nickname.
+
+The session notes use fixed sections (Session Overview, Party Status at Start, one section per major scene, Losses & Costs, Decisions, Open Threads) and give a roll or damage number only when it changed the story or carries into the next session. The read-aloud recap is epic third-person past-tense narration that always opens with "When we last left our intrepid adventurers,", may add sensory colour but no actions, motives or outcomes the transcript doesn't show, quotes only what was actually said, and has no game numbers.
 
 Logs go to stdout. The bot never starts other containers and does not need the Docker socket.
 
@@ -295,9 +306,9 @@ Pushing a `v*` tag runs `.github/workflows/images.yml`, which publishes `ghcr.io
 - Discord voice receive in Python relies on `discord-ext-voice-recv`.
 - The bot records one track per speaker and transcribes it after the session ends (see [Recording](#recording)). This is simpler and more reliable than trying to stream partial text live.
 - `transcript.md` uses speaker-only lines (`Speaker: text`) without timestamps to reduce context-token overhead in summarization; per-utterance timestamps stay in the database.
-- Session summaries are generated from the current session transcript only, so prior campaign notes are not used as summary source material.
+- Session summaries narrate only the current session's transcript. The previous recap, player-character cards and wiki descriptions reach the summary prompt as labelled background, not as source material.
 - Wiki pages and session summaries are indexed for keyword and embedding search in SQLite; transcripts are searched by keyword with `!deep-question`.
-- The wiki pipeline after each session: (1) summary from the transcript only; (2) fact extraction per timestamped transcript chunk, given the entity index, attaching facts to existing entities or proposing new ones; (3) rewrite of every page whose facts changed. Pinned facts are authoritative. Retracting or superseding a fact rebuilds the page from the remaining facts.
+- The wiki pipeline after each session: (1) summary from the transcript, with the background block; (2) fact extraction per timestamped transcript chunk, given the entity index, attaching facts to existing entities or proposing new ones; (3) rewrite of every page whose facts changed. Pinned facts are authoritative. Retracting or superseding a fact rebuilds the page from the remaining facts.
 - If the voice connection drops mid-session, the bot will try to reconnect to the same channel and continue the session.
 - `discord-ext-voice-recv` is pinned to a commit SHA in `pyproject.toml`; change it deliberately, in its own PR. If Python voice receive keeps breaking, the fallback is a small Node `@discordjs/voice` recorder feeding this pipeline.
 - The bot calls the configured speech-to-text endpoint once per speaker track after the session ends.

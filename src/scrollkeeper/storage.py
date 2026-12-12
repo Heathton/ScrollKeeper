@@ -1,13 +1,28 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Iterator
 
-from .models import FACT_KINDS, Campaign, Entity, Fact, Page, SearchDoc, SpeakerSegment, normalize_name, session_date
+from .models import (
+    FACT_KINDS,
+    INDEX_LINE_RE,
+    Campaign,
+    Entity,
+    Fact,
+    Page,
+    SearchDoc,
+    SpeakerSegment,
+    normalize_name,
+    session_date,
+)
+
+
+log = logging.getLogger(__name__)
 
 
 # Forward-only schema migrations, applied in order; `PRAGMA user_version` records how many ran.
@@ -1279,6 +1294,24 @@ class Storage:
                 ).fetchall()
             )
 
+    def previous_summarized_session(self, campaign_id: int, session_id: int) -> sqlite3.Row | None:
+        """The latest session with a written summary that started before `session_id` (recorded
+        or an imported journal recap), or None."""
+        with self.connection() as conn:
+            return conn.execute(
+                """
+                SELECT prev.*
+                FROM sessions prev
+                JOIN sessions cur ON cur.id = ?
+                WHERE prev.campaign_id = ? AND prev.id != cur.id
+                  AND prev.summary_path IS NOT NULL AND prev.status = 'completed'
+                  AND (prev.started_at < cur.started_at OR (prev.started_at = cur.started_at AND prev.id < cur.id))
+                ORDER BY prev.started_at DESC, prev.id DESC
+                LIMIT 1
+                """,
+                (session_id, campaign_id),
+            ).fetchone()
+
     def summarized_sessions(self, campaign_id: int) -> list[sqlite3.Row]:
         """Sessions with a written summary; `ended_at` changes each time a session is (re)processed."""
         with self.connection() as conn:
@@ -1447,6 +1480,9 @@ class Storage:
         alias = alias.strip()
         alias_norm = normalize_name(alias)
         if not alias_norm or alias_norm == normalize_name(canonical_name):
+            return False
+        if INDEX_LINE_RE.match(alias):
+            log.warning("Not storing an entity-index line as an alias of entity %s: %r", entity_id, alias)
             return False
         cursor = conn.execute(
             """

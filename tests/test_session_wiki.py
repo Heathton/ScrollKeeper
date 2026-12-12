@@ -22,9 +22,10 @@ except ModuleNotFoundError as exc:
 
 
 class SummaryLLM(FakeLLM):
-    async def summarize_session(self, lines, note="", glossary=(), on_wait=None) -> dict:
+    async def summarize_session(self, lines, note="", glossary=(), on_wait=None, background="") -> dict:
         self.summary_input = render_compact(lines, note)
         self.summary_glossary = list(glossary)
+        self.summary_background = background
         return {"session_notes_markdown": "Notes.", "cinematic_summary_markdown": "Recap."}
 
 
@@ -77,6 +78,17 @@ class SessionWikiPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[01:02:05] Varric: I do.", chunk)
         self.assertEqual([e.canonical_name for e in artifacts.wiki_report.new_entities], ["Varric"])
         self.assertEqual(self.storage.get_session(self.session_id)["status"], "completed")
+
+    async def test_summary_gets_the_background_block(self) -> None:
+        self.storage.register_character(1, 55, "Mira")
+        await self.wiki.ensure_player_characters(1)
+        self.storage.create_entity(1, "Character", "Varric", short_description="Dockmaster of Gullhaven")
+        self.storage.create_entity(1, "Location", "Saltmere", short_description="A drowned town")
+        await self.manager._process_closed_session(1, self.session, transcribe_audio=False)
+
+        self.assertIn("Player characters:\n- Mira", self.llm.summary_background)
+        self.assertIn("[Character] Varric: Dockmaster of Gullhaven", self.llm.summary_background)
+        self.assertNotIn("Saltmere", self.llm.summary_background, "only entities the transcript names")
 
     async def test_summary_gets_a_names_only_spelling_glossary(self) -> None:
         self.storage.register_character(1, 42, "Mira Vale")

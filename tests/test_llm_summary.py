@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -10,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import requests
 
 from scrollkeeper.config import Settings
-from scrollkeeper.llm import DEFAULT_CONTEXT_TOKENS, LocalAIService
+from scrollkeeper.llm import DEFAULT_CONTEXT_TOKENS, RECAP_OPENING, LocalAIService
 from scrollkeeper.transcript import TranscriptLine
 
 
@@ -37,7 +36,7 @@ def fake_settings(**overrides) -> Settings:
 
 GOOD_SUMMARY = {
     "session_notes_markdown": "- The party breached the castle gate.",
-    "cinematic_summary_markdown": "Steel rang against stone as the party forced open the gate.",
+    "cinematic_summary_markdown": f"{RECAP_OPENING} steel rang against stone as the party forced open the gate.",
 }
 
 
@@ -49,7 +48,7 @@ class ChatStubService(LocalAIService):
         self.replies = list(replies or [])
         self.requests: list[tuple[list[dict], dict | None]] = []
 
-    def _chat_sync(self, messages, response_format=None) -> str:  # type: ignore[override]
+    def _chat_sync(self, messages, response_format=None, kind="") -> str:  # type: ignore[override]
         self.requests.append((messages, response_format))
         reply = self.replies.pop(0) if self.replies else GOOD_SUMMARY
         if isinstance(reply, Exception):
@@ -69,10 +68,9 @@ def lines_with_gaps(gaps: list[float], text: str = "x" * 300) -> list[Transcript
 
 class SummaryTests(unittest.TestCase):
     def test_single_pass_uses_the_summary_schema_and_glossary(self) -> None:
-        service = ChatStubService()
+        service = ChatStubService(summary_prompt_append="Write in British English.")
         lines = lines_with_gaps([0, 1], text="We met Varik at the docks.")
-        with patch.dict(os.environ, {"SCROLLKEEPER_SUMMARY_PROMPT_APPEND": "Write in British English."}):
-            payload = service._summarize_session_sync(lines, "", ["Varric Thane", "Gullhaven"])
+        payload = service._summarize_session_sync(lines, "", ["Varric Thane", "Gullhaven"])
 
         self.assertEqual(payload, GOOD_SUMMARY)
         self.assertEqual(len(service.requests), 1)
@@ -133,7 +131,8 @@ class SummaryTests(unittest.TestCase):
 
 class RecapLengthTests(unittest.TestCase):
     def long_summary(self, words: int) -> dict:
-        return {**GOOD_SUMMARY, "cinematic_summary_markdown": " ".join(["onward"] * words)}
+        opening = RECAP_OPENING.split()
+        return {**GOOD_SUMMARY, "cinematic_summary_markdown": " ".join(opening + ["onward"] * (words - len(opening)))}
 
     def test_prompt_asks_for_a_five_minute_read_aloud_recap(self) -> None:
         service = ChatStubService()
@@ -153,7 +152,7 @@ class RecapLengthTests(unittest.TestCase):
         service = ChatStubService([self.long_summary(1200), {"cinematic_summary_markdown": "Short and epic."}])
         payload = service._summarize_session_sync(lines_with_gaps([0]))
         self.assertEqual(payload["session_notes_markdown"], GOOD_SUMMARY["session_notes_markdown"])
-        self.assertEqual(payload["cinematic_summary_markdown"], "Short and epic.")
+        self.assertEqual(payload["cinematic_summary_markdown"], f"{RECAP_OPENING} Short and epic.")
         self.assertEqual(len(service.requests), 2)
         messages, response_format = service.requests[1]
         self.assertEqual(response_format["json_schema"]["name"], "session_recap")
