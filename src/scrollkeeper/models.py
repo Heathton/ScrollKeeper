@@ -161,6 +161,9 @@ class SessionArtifacts:
     wiki_report: WikiChangeReport | None = None
     session_number: int = 0  # The session's number in its campaign, and the date it was played.
     session_date: str = ""
+    # The narrated recap (#49), or why it is missing ("" when text-to-speech is not configured).
+    recap_audio_path: Path | None = None
+    recap_audio_error: str = ""
 
 
 def session_date(started_at: str, imported: bool = False) -> str:

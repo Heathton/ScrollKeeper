@@ -21,13 +21,15 @@ ScrollKeeper is a Discord bot for tabletop campaigns. It can join a voice channe
 - `!register-character <character name>`: map your Discord user to an in-game character in the active campaign. **Recording is opt-in:** only players who have registered a character in the active campaign are recorded (bots never are).
 - `!join`: bot joins your current voice channel
 - `!start-session [title]`: begin recording the active voice channel. The bot posts a recording notice and names anyone in the channel who is not being recorded.
-- `!end-session`: stop recording, finalize transcript, write the summary, update the campaign wiki, and post a short result: the read-aloud recap and a one-line wiki report, with the full session notes and wiki change report attached as `session-<n>-notes.md`
+- `!end-session`: stop recording, finalize transcript, write the summary, update the campaign wiki, and post a short result: the read-aloud recap and a one-line wiki report, with the full session notes and wiki change report attached as `session-<n>-notes.md`, and the narrated recap as `session-<n>-recap.ogg` when text-to-speech is configured (see [Narrated recap](#narrated-recap))
+- `!play-recap [number]`: play a session's narrated recap in your voice channel (default: the active campaign's latest processed session). The bot joins your channel and leaves when it finishes. While a session is recording it only plays in the recorded channel (its own playback is not recorded).
+- `!stop`: stop recap playback (a recording carries on)
 - `!campaign-question <question>`: ask about the campaign. Answers come from wiki pages and session summaries and cite their sources (see [Campaign questions](#campaign-questions))
 - `!deep-question <question>`: the same, but also searches session transcripts (slower to read, but finds what never made it into the notes)
 - `!reindex`: rebuild the search index and re-embed everything (needs the Manage Server permission). Rarely needed: the index updates itself after every change and when the embedding model changes
 - `!session-status`: show the current session state
 - `!reprocess-session [number]`: rerun speech-to-text + summary/note generation from saved audio (also works for sessions recorded before per-speaker tracks; see [Recording](#recording))
-- `!reprocess-llm [number]`: rerun the summary and wiki update from existing transcript text (skips speech-to-text). The session's earlier extracted facts are retracted and replaced.
+- `!reprocess-llm [number]`: rerun the summary and wiki update from existing transcript text (skips speech-to-text). The session's earlier extracted facts are retracted and replaced. Both reprocess commands also re-render the narrated recap.
 - `!import-journal [preview]` with a journal export attached: import a VTT journal into the active campaign's wiki, or with `preview` show what it would import (any member can run it; see [Importing a VTT journal](#importing-a-vtt-journal))
 - `!import-status`: show the progress of a running journal import
 
@@ -168,6 +170,10 @@ Optional:
 - `SCROLLKEEPER_EMBED_MODEL=embeddinggemma-300m`: the in-process embedding model, `embeddinggemma-300m` or `qwen3-embedding-0.6b` (see [Embeddings](#embeddings-scrollkeeper_embed_model)). Changing it re-embeds everything at the next start.
 - `SCROLLKEEPER_EMBED_MODEL_DIR=`: where model files are kept. Empty (the default) means `data/models/`.
 - `SCROLLKEEPER_EMBED_THREADS=2`: ONNX Runtime threads for embeddings.
+- `SCROLLKEEPER_TTS_BASE_URL=`: OpenAI-compatible text-to-speech server, including `/v1` (the bot calls `POST /audio/speech`). Empty (the default) turns the [narrated recap](#narrated-recap) off.
+- `SCROLLKEEPER_TTS_VOICE=narrator`: the voice to request (a voice name stored on the TTS server).
+- `SCROLLKEEPER_TTS_MODEL=`: the `model` field of the request; empty leaves it out, for servers that serve one model.
+- `SCROLLKEEPER_TTS_TIMEOUT_SECONDS=900`: read timeout for one TTS request (one paragraph). It is long because the TTS server may have to load its model first.
 
 Summaries, fact extraction and page rewrites request schema-enforced JSON (`response_format: {"type": "json_schema"}`), which vLLM and other OpenAI-compatible servers support. A failed request (a transport error or unparseable reply) is retried once.
 
@@ -293,12 +299,23 @@ Pushing a `v*` tag runs `.github/workflows/images.yml`, which publishes `ghcr.io
 - **Transcript.** Each track's words are split into utterances at pauses longer than 0.8 s. Utterances from all speakers are merged by start time, and a speaker's consecutive utterances are joined into one line. Every utterance keeps its own timestamp in the database. The summarizer sees `Speaker: text` lines; fact extraction sees `[HH:MM:SS]` offsets from the session start, which become citations.
 - **Older recordings.** Sessions recorded before per-speaker tracks (many short `.skopus` clips) are converted to one Ogg track per speaker the first time `!reprocess-session` runs on them. The old clips are left in place, and you can delete them once the session has reprocessed successfully.
 
+## Narrated recap
+
+With `SCROLLKEEPER_TTS_BASE_URL` set, the read-aloud recap is narrated as the last step of session processing, after every LLM call (a server that shares one GPU between the LLM and TTS switches models once per session):
+
+1. The recap's markdown is stripped and entity names are replaced by their `!pronounce` respellings. The posted recap, the notes and the wiki keep the real spelling.
+2. Each paragraph is one `POST /audio/speech` request (`voice` from `SCROLLKEEPER_TTS_VOICE`, `response_format=wav`); a paragraph over 2,000 characters is split at sentence ends.
+3. ffmpeg joins the paragraphs with a short pause and encodes mono Ogg Opus at 64 kbit/s: about 2–3 MB for a 3-minute recap, under Discord's 10 MB attachment limit. A file over the server's limit is not attached; `!play-recap` still plays it.
+
+Narration never fails a session. If TTS is off, unreachable or returns an error, the session completes and posts without audio, and the post says why narration failed. `!reprocess-llm` renders it again.
+
 ## Storage layout
 
 - `data/scrollkeeper.db`: SQLite database
 - `data/sessions/<session-id>/audio/<discord-user-id>.ogg`: one Ogg Opus track per recorded speaker
 - `data/sessions/<session-id>/transcript.md`: finalized transcript
 - `data/sessions/<session-id>/summary.md`: session notes + cinematic summary
+- `data/sessions/<session-id>/recap.ogg`: the narrated recap (Ogg Opus, mono, 64 kbit/s), when text-to-speech is configured. Audio retention does not delete it.
 - `data/models/`: downloaded embedding model files
 - `data/imports/<campaign-id>/`: an uploaded journal export while its import runs (deleted when it completes)
 - `data/wiki/<campaign-id>/<Type>/<Name>.md`: Obsidian-style wiki export, one file per entity with `aliases` frontmatter, `[[links]]` and session citations. It is regenerated from the database, so edits there are overwritten; use the commands above.

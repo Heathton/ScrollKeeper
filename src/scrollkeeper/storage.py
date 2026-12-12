@@ -683,6 +683,19 @@ class Storage:
             ).fetchone()
         return row
 
+    def get_latest_completed_session(self, campaign_id: int) -> sqlite3.Row | None:
+        """The campaign's latest recorded session that finished processing."""
+        with self.connection() as conn:
+            return conn.execute(
+                """
+                SELECT * FROM sessions
+                WHERE campaign_id = ? AND journal_id IS NULL AND status = 'completed'
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (campaign_id,),
+            ).fetchone()
+
     def finalize_session(
         self,
         session_id: int,

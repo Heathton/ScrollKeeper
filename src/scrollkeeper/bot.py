@@ -17,11 +17,15 @@ from .embeddings import EMBEDDING_MODELS, LocalEmbedder
 from .search import SearchIndex
 from .session_manager import SessionManager
 from .storage import Storage
+from .tts import Narrator
 from .wiki import CampaignWiki, format_change_line, format_change_report
 from .voice_compat import apply_voice_recv_compatibility_patch
 
 
 log = logging.getLogger(__name__)
+
+# Discord's attachment limit when the guild doesn't say (servers without boosts).
+DEFAULT_FILESIZE_LIMIT = 10 * 1024 * 1024
 
 
 class ScrollKeeperBot(commands.Bot):
@@ -65,8 +69,17 @@ def session_complete_post(artifacts: SessionArtifacts) -> tuple[str, str, str]:
     if artifacts.wiki_report is not None:
         post.extend(["", format_change_line(artifacts.wiki_report)])
         notes.extend(["", format_change_report(artifacts.wiki_report).replace("### ", "## ", 1)])
-    post.extend(["", "Full session notes attached."])
+    if artifacts.recap_audio_path is not None:
+        post.extend(["", "Full session notes and the narrated recap attached (`!play-recap` plays it in voice)."])
+    else:
+        if artifacts.recap_audio_error:
+            post.extend(["", f"Could not narrate the recap: {artifacts.recap_audio_error[:300]}"])
+        post.extend(["", "Full session notes attached."])
     return "\n".join(post), f"session-{number}-notes.md", "\n".join(notes) + "\n"
+
+
+def recap_audio_filename(artifacts: SessionArtifacts) -> str:
+    return f"session-{artifacts.session_number or artifacts.session_id}-recap.ogg"
 
 
 def build_bot(settings: Settings) -> commands.Bot:
@@ -99,7 +112,10 @@ def build_bot(settings: Settings) -> commands.Bot:
         spool_dir=settings.spool_dir,
         audio_retention_days=settings.audio_retention_days,
         search=search,
+        narrator=Narrator(settings),
     )
+    # Guilds whose voice channel the bot joined only to play a recap; it leaves when playback ends.
+    playback_only: set[int] = set()
     discord_message_limit = 1900
 
     def _split_long_message(message: str, max_len: int = discord_message_limit) -> list[str]:
@@ -143,13 +159,26 @@ def build_bot(settings: Settings) -> commands.Bot:
         if artifacts is None:
             await channel.send("Session processing finished without generated artifacts.")
             return
-        # A short post (header, read-aloud recap, one-line wiki report); the full notes are attached (#28).
+        # A short post (header, read-aloud recap, one-line wiki report); the full notes are attached (#28),
+        # and the narrated recap when there is one (#49).
         post, filename, notes = session_complete_post(artifacts)
+        audio_name = recap_audio_filename(artifacts)
+        audio = await _read_recap_audio(artifacts.recap_audio_path)
+        limit = getattr(getattr(channel, "guild", None), "filesize_limit", None) or DEFAULT_FILESIZE_LIMIT
+        too_large = audio is not None and len(audio) > limit
         chunks = _split_long_message(post)
         for chunk in chunks[:-1]:
             await channel.send(chunk)
+        files = [discord.File(io.BytesIO(notes.encode("utf-8")), filename=filename)]
+        if audio is not None and not too_large:
+            files.append(discord.File(io.BytesIO(audio), filename=audio_name))
         try:
-            await channel.send(chunks[-1], file=discord.File(io.BytesIO(notes.encode("utf-8")), filename=filename))
+            await channel.send(chunks[-1], files=files)
+            if too_large:
+                await channel.send(
+                    f"The narrated recap ({len(audio) / (1024 * 1024):.1f} MB) is over this server's attachment "
+                    "limit, so it isn't attached. `!play-recap` plays it in a voice channel."
+                )
         except discord.HTTPException:
             log.warning("Could not attach %s to channel %s", filename, text_channel_id, exc_info=True)
             await channel.send(chunks[-1])
@@ -157,6 +186,15 @@ def build_bot(settings: Settings) -> commands.Bot:
                 f"Could not attach `{filename}` (the bot needs Attach Files permission here). "
                 f"The notes are saved as `{artifacts.summary_path.name}` and searchable."
             )
+
+    async def _read_recap_audio(path) -> bytes | None:
+        if path is None:
+            return None
+        try:
+            return await asyncio.to_thread(path.read_bytes)
+        except OSError:
+            log.warning("Could not read the narrated recap %s", path, exc_info=True)
+            return None
 
     async def post_notice(text_channel_id: int, message: str) -> None:
         channel = bot.get_channel(text_channel_id)
@@ -253,6 +291,75 @@ def build_bot(settings: Settings) -> commands.Bot:
             return
         await channel.connect(cls=voice_recv.VoiceRecvClient)
         await ctx.reply(f"Joined **{channel.name}**. Use `!start-session` when you are ready.")
+
+    @bot.command(name="play-recap")
+    async def play_recap(ctx: commands.Context, number: int | None = None) -> None:
+        if ctx.guild is None or not isinstance(ctx.author, discord.Member):
+            await ctx.reply("This command must be used in a server.")
+            return
+        if ctx.author.voice is None or ctx.author.voice.channel is None:
+            await ctx.reply("Join a voice channel first, then ask me to play the recap there.")
+            return
+        channel = ctx.author.voice.channel
+        try:
+            resolved, path = await sessions.recap_session(ctx.guild.id, number)
+        except RuntimeError as exc:
+            await ctx.reply(str(exc))
+            return
+        voice = ctx.guild.voice_client
+        connected = voice is not None and voice.is_connected()
+        in_channel = connected and voice.channel is not None and voice.channel.id == channel.id
+        if sessions.is_recording(ctx.guild.id) and not in_channel:
+            await ctx.reply("A session is recording. I can only play the recap in the voice channel being recorded.")
+            return
+        try:
+            if not connected:
+                voice = await channel.connect(cls=voice_recv.VoiceRecvClient)
+                playback_only.add(ctx.guild.id)
+            elif not in_channel:
+                await voice.move_to(channel)
+        except Exception as exc:
+            log.exception("Could not join voice to play a recap")
+            await ctx.reply(f"Could not join **{channel.name}**: {str(exc)[:300]}")
+            return
+        if voice.is_playing():
+            voice.stop()
+        loop = asyncio.get_running_loop()
+        guild = ctx.guild
+
+        def finished(error: Exception | None) -> None:
+            # Runs on the player thread.
+            if error:
+                log.error("Recap playback failed: %s", error)
+            asyncio.run_coroutine_threadsafe(_leave_after_playback(guild), loop)
+
+        voice.play(discord.FFmpegOpusAudio(str(path)), after=finished)
+        await ctx.reply(f"Playing the narrated recap of session **#{resolved}** in **{channel.name}**. `!stop` ends it.")
+
+    async def _leave_after_playback(guild) -> None:
+        voice = guild.voice_client
+        if guild.id not in playback_only or sessions.is_recording(guild.id):
+            playback_only.discard(guild.id)
+            return
+        if voice is None:
+            playback_only.discard(guild.id)
+            return
+        if voice.is_playing():  # a new recap started; its own callback decides
+            return
+        playback_only.discard(guild.id)
+        await voice.disconnect(force=False)
+
+    @bot.command(name="stop")
+    async def stop_playback(ctx: commands.Context) -> None:
+        if ctx.guild is None:
+            await ctx.reply("This command must be used in a server.")
+            return
+        voice = ctx.guild.voice_client
+        if voice is None or not voice.is_playing():
+            await ctx.reply("Nothing is playing.")
+            return
+        voice.stop()  # recording, if any, carries on
+        await ctx.reply("Stopped the recap.")
 
     @bot.command(name="start-session")
     async def start_session(ctx: commands.Context, *, title: str | None = None) -> None:

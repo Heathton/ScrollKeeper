@@ -123,6 +123,93 @@ class SessionWikiPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(artifacts.session_notes_markdown, "Notes.")
         self.assertEqual(self.storage.get_session(self.session_id)["status"], "completed")
 
+    async def test_narration_runs_last_with_pronunciations(self) -> None:
+        self.llm.extractions = [extraction(new_entities=[{"name": "Varric", "type": "Character", "aliases": [], "short_description": ""}])]
+        pippi = self.storage.create_entity(1, "Character", "Pippi")
+        self.storage.set_entity_pronunciation(pippi, "pep-EE")
+        manager, narrator = self._manager_with_narrator()
+        self.llm.summarize_session = self._summary("**Pippi** sang.\n\nThe gate fell.")
+        stale = self.session.base_dir / "recap.ogg"
+
+        artifacts = await manager._process_closed_session(1, self.session, transcribe_audio=False)
+
+        self.assertEqual(narrator.texts, ["pep-EE sang.\n\nThe gate fell."])
+        self.assertEqual(narrator.extract_calls_before, 1, "after the wiki's LLM calls")
+        self.assertEqual(narrator.status_before, "processing", "before the session is marked complete")
+        self.assertEqual(artifacts.recap_audio_path, stale)
+        self.assertEqual(artifacts.recap_audio_error, "")
+        self.assertIn("**Pippi** sang.", artifacts.cinematic_summary_markdown, "the text keeps the real spelling")
+
+    async def test_narration_failure_does_not_fail_the_session(self) -> None:
+        manager, narrator = self._manager_with_narrator()
+        narrator.error = RuntimeError("TTS unreachable")
+        (self.session.base_dir / "recap.ogg").write_bytes(b"old")
+
+        artifacts = await manager._process_closed_session(1, self.session, transcribe_audio=False)
+
+        self.assertIsNone(artifacts.recap_audio_path)
+        self.assertEqual(artifacts.recap_audio_error, "TTS unreachable")
+        self.assertFalse((self.session.base_dir / "recap.ogg").exists(), "a stale recap is not kept")
+        self.assertEqual(self.storage.get_session(self.session_id)["status"], "completed")
+
+    async def test_disabled_narration_leaves_no_audio_and_no_error(self) -> None:
+        manager, narrator = self._manager_with_narrator()
+        narrator.enabled = False
+        (self.session.base_dir / "recap.ogg").write_bytes(b"old")
+
+        artifacts = await manager._process_closed_session(1, self.session, transcribe_audio=False)
+
+        self.assertEqual(narrator.texts, [])
+        self.assertIsNone(artifacts.recap_audio_path)
+        self.assertEqual(artifacts.recap_audio_error, "")
+        self.assertFalse((self.session.base_dir / "recap.ogg").exists())
+
+    async def test_recap_session_finds_the_latest_processed_session(self) -> None:
+        manager, _narrator = self._manager_with_narrator()
+        with self.assertRaisesRegex(RuntimeError, "no processed session"):
+            await manager.recap_session(1)
+        await manager._process_closed_session(1, self.session, transcribe_audio=False)
+        self.storage.create_session(1, 2, 3, "Next")  # recording: not processed yet
+
+        number, path = await manager.recap_session(1)
+        self.assertEqual((number, path), (1, self.session.base_dir / "recap.ogg"))
+        self.assertEqual(await manager.recap_session(1, 1), (1, path))
+        with self.assertRaisesRegex(RuntimeError, "no session #9"):
+            await manager.recap_session(1, 9)
+        path.unlink()
+        with self.assertRaisesRegex(RuntimeError, "has no narrated recap"):
+            await manager.recap_session(1)
+
+    def _manager_with_narrator(self):
+        test = self
+
+        class FakeNarrator:
+            enabled = True
+            error: Exception | None = None
+
+            def __init__(self) -> None:
+                self.texts: list[str] = []
+
+            def render(self, text: str, destination: Path) -> Path:
+                self.extract_calls_before = len(test.llm.extract_calls)
+                self.status_before = test.storage.get_session(test.session_id)["status"]
+                if self.error:
+                    raise self.error
+                self.texts.append(text)
+                destination.write_bytes(b"OggS")
+                return destination
+
+        self.storage.set_session_status(self.session_id, "processing")
+        narrator = FakeNarrator()
+        return SessionManager(self.storage, self.llm, self.wiki, narrator=narrator), narrator
+
+    @staticmethod
+    def _summary(recap: str):
+        async def summarize(lines, note="", glossary=(), on_wait=None, background=""):
+            return {"session_notes_markdown": "Notes.", "cinematic_summary_markdown": recap}
+
+        return summarize
+
     def test_format_offset(self) -> None:
         self.assertEqual(format_offset(timedelta(hours=2, minutes=3, seconds=4)), "02:03:04")
         self.assertEqual(format_offset(timedelta(seconds=-3)), "00:00:00")

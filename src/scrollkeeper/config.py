@@ -87,6 +87,11 @@ class Settings:
     extraction_prompt_append: str = ""
     # Characters of wiki entity lines in the summary's background block (0 leaves them out).
     summary_background_entity_chars: int = 20000
+    # Narrated recap (#49): OpenAI-compatible text-to-speech (`POST /audio/speech`); empty disables it.
+    tts_base_url: str = ""
+    tts_voice: str = "narrator"
+    tts_model: str = ""
+    tts_timeout_seconds: int = 900
 
     @classmethod
     def load(cls) -> "Settings":
@@ -126,6 +131,10 @@ class Settings:
             summary_background_entity_chars=int(
                 _optional_env("SCROLLKEEPER_SUMMARY_BACKGROUND_ENTITY_CHARS") or 20000
             ),
+            tts_base_url=_optional_env("SCROLLKEEPER_TTS_BASE_URL").rstrip("/"),
+            tts_voice=_optional_env("SCROLLKEEPER_TTS_VOICE") or "narrator",
+            tts_model=_optional_env("SCROLLKEEPER_TTS_MODEL"),
+            tts_timeout_seconds=int(_optional_env("SCROLLKEEPER_TTS_TIMEOUT_SECONDS") or 900),
         )
 
     def validate(self) -> None:
