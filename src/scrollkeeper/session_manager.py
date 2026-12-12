@@ -22,6 +22,7 @@ from .recorder import Speaker, TrackRecorder
 from .storage import PROCESS_LLM_ONLY, PROCESS_TRANSCRIBE, Storage
 from .transcript import TranscriptLine, format_offset, merge_lines, render_compact, render_timed, split_utterances
 from .search import SearchIndex
+from .tts import RECAP_AUDIO_FILENAME, NarrationResult, Narrator
 from .wiki import CampaignWiki
 
 
@@ -165,11 +166,13 @@ class SessionManager:
         spool_dir: Path | None = None,
         audio_retention_days: int = 0,
         search: SearchIndex | None = None,
+        narrator: Narrator | None = None,
     ) -> None:
         self.storage = storage
         self.llm = llm
         self.wiki = wiki
         self.search = search
+        self.narrator = narrator
         self.spool_dir = spool_dir
         self.audio_retention_days = audio_retention_days
         self.active_sessions: dict[int, ActiveSession] = {}
@@ -544,6 +547,10 @@ class SessionManager:
             log.exception("Campaign wiki update failed for session %s", session.session_id)
             wiki_report = WikiChangeReport(error=str(exc))
 
+        # Last, after every LLM call: the TTS model shares the GPU with the LLM, so this keeps it
+        # to one model switch per session. Before `finalize_session`, so a restart redoes it.
+        narration = await self._narrate_recap(guild_id, session, cinematic, notify)
+
         await asyncio.to_thread(
             self.storage.finalize_session,
             session.session_id,
@@ -566,7 +573,63 @@ class SessionManager:
             wiki_report=wiki_report,
             session_number=session.number,
             session_date=session_date(session.started_at.isoformat()),
+            recap_audio_path=narration.path,
+            recap_audio_error=narration.error,
         )
+
+    async def _narrate_recap(
+        self,
+        guild_id: int,
+        session: ActiveSession,
+        recap: str,
+        notify: Callable[[str], Awaitable[None]],
+    ) -> NarrationResult:
+        """Render the recap to `recap.ogg` beside the summary. Never raises: a session without
+        audio is still complete. A stale file from an earlier run is removed first."""
+        destination = session.base_dir / RECAP_AUDIO_FILENAME
+        await asyncio.to_thread(destination.unlink, missing_ok=True)
+        if self.narrator is None or not self.narrator.enabled:
+            return NarrationResult()
+        self._set_status(guild_id, "processing", session.number, "Narrating the read-aloud recap.")
+        await notify("Narrating the read-aloud recap. This takes a few minutes.")
+        try:
+            text = await asyncio.to_thread(self.wiki.speech_text, session.campaign_id, recap)
+            path = await asyncio.to_thread(self.narrator.render, text, destination)
+        except Exception as exc:
+            log.exception("Session %s: could not narrate the recap", session.session_id)
+            await asyncio.to_thread(destination.unlink, missing_ok=True)
+            return NarrationResult(error=str(exc) or type(exc).__name__)
+        log.info("Session %s: narrated recap saved to %s", session.session_id, path)
+        return NarrationResult(path=path)
+
+    def recap_audio(self, session_row: sqlite3.Row) -> Path | None:
+        path = self.storage.sessions_dir / str(int(session_row["id"])) / RECAP_AUDIO_FILENAME
+        return path if path.exists() else None
+
+    async def recap_session(self, guild_id: int, number: int | None = None) -> tuple[int, Path]:
+        """Session `number` of the active campaign (default: its latest processed one) and its
+        narrated recap. Raises RuntimeError with a message for the channel."""
+        campaign = await asyncio.to_thread(self.storage.active_campaign, guild_id)
+        if number is not None:
+            row = await asyncio.to_thread(self.storage.get_session_by_number, campaign.id, number)
+            if row is None:
+                raise RuntimeError(f"Campaign **{campaign.name}** has no session #{number}.")
+        else:
+            row = await asyncio.to_thread(self.storage.get_latest_completed_session, campaign.id)
+            if row is None:
+                raise RuntimeError(f"Campaign **{campaign.name}** has no processed session yet.")
+        resolved = int(row["number"] or row["id"])
+        path = await asyncio.to_thread(self.recap_audio, row)
+        if path is None:
+            raise RuntimeError(
+                f"Session #{resolved} has no narrated recap. Text-to-speech may be off or have failed; "
+                "`!reprocess-llm` renders it again."
+            )
+        return resolved, path
+
+    def is_recording(self, guild_id: int) -> bool:
+        session = self.active_sessions.get(guild_id)
+        return session is not None and not session.closed
 
     @staticmethod
     def _write_output(path: Path, markdown: str) -> None:
