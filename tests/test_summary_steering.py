@@ -13,7 +13,7 @@ from scrollkeeper.config import Settings
 from scrollkeeper.llm import RECAP_OPENING, LocalAIService, ensure_recap_opening, normalize_extraction_payload
 from scrollkeeper.models import ENTITY_TYPES, Entity
 from scrollkeeper.storage import Storage
-from scrollkeeper.wiki import CampaignWiki, format_summary_background
+from scrollkeeper.wiki import BACKGROUND_ENTITY_CHARS, CampaignWiki, format_summary_background, mention_counts
 
 from test_llm_summary import ChatStubService, fake_settings, lines_with_gaps
 from test_wiki import FakeLLM
@@ -160,6 +160,11 @@ class CallKindTests(unittest.TestCase):
             settings = Settings.load()
         self.assertEqual(settings.llm_extra_body_by_kind, {"wiki_page": {"reasoning_effort": "low"}})
         self.assertEqual(settings.extraction_prompt_append, "Ignore pizza.")
+        self.assertEqual(settings.summary_background_entity_chars, 20000)
+        with patch.dict(os.environ, {**base, "SCROLLKEEPER_SUMMARY_BACKGROUND_ENTITY_CHARS": "50000"}, clear=False), patch(
+            "scrollkeeper.config.load_dotenv"
+        ):
+            self.assertEqual(Settings.load().summary_background_entity_chars, 50000)
         bad = {**base, "SCROLLKEEPER_LLM_EXTRA_BODY_BY_KIND": '{"wiki_page": "low"}'}
         with patch.dict(os.environ, bad, clear=False), patch("scrollkeeper.config.load_dotenv"):
             with self.assertRaises(RuntimeError):
@@ -206,6 +211,40 @@ class BackgroundTests(unittest.TestCase):
         self.assertIn("- [Creature] Bramble: Mira's summoned hound", background)
         self.assertNotIn("[Location] Saltmere", background, "not named in this transcript")
 
+    def test_most_mentioned_entities_survive_the_cap(self) -> None:
+        current = self.storage.create_session(1, 2, 3, "Current")
+        description = "d" * 190
+        filler = [f"Aaron{i:03d}" for i in range(120)]  # sort before "Zora" by type and name
+        for name in filler:
+            self.storage.create_entity(1, "Character", name, short_description=description)
+        self.storage.create_entity(1, "Location", "Zora Keep", short_description="The fortress at the heart of it all")
+        transcript = " ".join(filler) + " Zora Keep. We reach Zora Keep's gate. Zora Keep burns."
+
+        background = self.wiki.summary_background(1, current, transcript)
+
+        self.assertIn("[Location] Zora Keep: The fortress", background)
+        self.assertLess(background.count("Aaron"), 120, "the cap still applies")
+
+    def test_entity_cap_comes_from_the_setting(self) -> None:
+        current = self.storage.create_session(1, 2, 3, "Current")
+        for name in ("Alder", "Birch", "Cedar"):
+            self.storage.create_entity(1, "Location", name, short_description="A grove of old trees")
+        transcript = "Alder Birch Cedar Cedar Cedar"
+        wiki = CampaignWiki(self.storage, FakeLLM(), fake_settings(summary_background_entity_chars=45))
+        with self.assertLogs("scrollkeeper.wiki", "WARNING") as logs:
+            background = wiki.summary_background(1, current, transcript)
+        self.assertIn("Cedar", background)
+        self.assertNotIn("Alder", background)
+        self.assertIn("2 more entity lines left out", logs.output[0])
+        none = CampaignWiki(self.storage, FakeLLM(), fake_settings(summary_background_entity_chars=0))
+        self.assertNotIn("Cedar", none.summary_background(1, current, transcript))
+
+    def test_mention_counts(self) -> None:
+        varric = Entity(1, 1, "Character", "Varric Thane", aliases=["Varric"])
+        bramble = Entity(2, 1, "Creature", "Bramble")
+        counts = mention_counts([varric, bramble], "Varric's ledger. Varric Thane paid. Bramblewood is not a mention.")
+        self.assertEqual(counts, {1: 3, 2: 0})
+
     def test_empty_campaign_has_no_background(self) -> None:
         current = self.storage.create_session(1, 2, 3, "First")
         self.assertEqual(self.wiki.summary_background(1, current, "Hello."), "")
@@ -214,7 +253,7 @@ class BackgroundTests(unittest.TestCase):
         recap = "Session 3:\n" + "\n\n".join(["word " * 200] * 10)
         entities = [Entity(i, 1, "Character", f"Name{i}", short_description="d" * 200) for i in range(100)]
         text = format_summary_background(recap, [("Mira", "x " * 600, "")], entities)
-        self.assertLess(len(text), len(recap) + 600 + 6500)
+        self.assertLess(len(text), len(recap) + 600 + BACKGROUND_ENTITY_CHARS + 500)
         self.assertIn("[...]", text)
 
 

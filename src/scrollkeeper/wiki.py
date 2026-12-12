@@ -56,7 +56,9 @@ UNSPOKEN_NAME_TYPES = frozenset({"Quest", "Mystery"})
 # Size caps for the summary's background block (#41), in characters.
 BACKGROUND_RECAP_CHARS = 6000
 BACKGROUND_CARD_CHARS = 600
-BACKGROUND_ENTITY_CHARS = 6000
+# Default for SCROLLKEEPER_SUMMARY_BACKGROUND_ENTITY_CHARS (about 7K tokens); when more entities
+# are named, the most-mentioned ones are kept.
+BACKGROUND_ENTITY_CHARS = 20000
 
 
 @dataclass(slots=True)
@@ -193,7 +195,10 @@ class CampaignWiki:
             cards.append((entity.canonical_name, entity.short_description, page.markdown if page else ""))
         mentioned = mentioned_entity_ids(entities, transcript)
         others = [e for e in entities if e.id in mentioned and e.id not in pc_ids]
-        return format_summary_background(recap, cards, others)
+        counts = mention_counts(others, transcript)
+        # Most-mentioned first, so a cap drops the entities the session barely touched.
+        others.sort(key=lambda e: -counts.get(e.id, 1))
+        return format_summary_background(recap, cards, others, self.settings.summary_background_entity_chars)
 
     async def apply_extraction(
         self,
@@ -827,9 +832,15 @@ def previous_recap(session: Any) -> str:
     return f"{label}:\n{text}"
 
 
-def format_summary_background(recap: str, cards: list[tuple[str, str, str]], entities: list[Entity]) -> str:
+def format_summary_background(
+    recap: str,
+    cards: list[tuple[str, str, str]],
+    entities: list[Entity],
+    entity_chars: int = BACKGROUND_ENTITY_CHARS,
+) -> str:
     """The summary's background block. `cards` are (name, short description, page markdown) of
-    the player characters; a card keeps the page's opening paragraph, without citations."""
+    the player characters; a card keeps the page's opening paragraph, without citations.
+    `entities` (in priority order) fill at most `entity_chars` characters."""
     sections = []
     if recap:
         sections.append(f"Previous session's recap:\n{recap}")
@@ -844,13 +855,18 @@ def format_summary_background(recap: str, cards: list[tuple[str, str, str]], ent
                 text = text[: BACKGROUND_CARD_CHARS].rsplit(" ", 1)[0] + " [...]"
             lines.append(f"- {name}: {text}" if text else f"- {name}")
         sections.append("Player characters:\n" + "\n".join(lines))
+    described = [entity for entity in entities if entity.short_description]
     lines, size = [], 0
-    for entity in entities:
-        if not entity.short_description:
-            continue
+    for entity in described:
         line = f"- {entity_header(entity)}: {entity.short_description}"
-        if size + len(line) > BACKGROUND_ENTITY_CHARS:
-            log.info("Summary background: %s more entity lines left out", len(entities) - len(lines))
+        if size + len(line) > entity_chars:
+            # A warning, so dropped entities are easy to find in the logs.
+            log.warning(
+                "Summary background: %s more entity lines left out (cap %s characters; raise "
+                "SCROLLKEEPER_SUMMARY_BACKGROUND_ENTITY_CHARS to include them)",
+                len(described) - len(lines),
+                entity_chars,
+            )
             break
         lines.append(line)
         size += len(line) + 1
@@ -919,6 +935,19 @@ def mentioned_entity_ids(entities: list[Entity], text: str, fuzzy: bool = True) 
                 mentioned.add(entity.id)
                 break
     return mentioned
+
+
+def mention_counts(entities: list[Entity], text: str) -> dict[int, int]:
+    """How often each entity's name or an alias appears in `text` (whole words, normalized, also
+    the possessive). A name found only by a near spelling counts as 0 here."""
+    joined = f" {normalize_name(text)} "
+    counts: dict[int, int] = {}
+    for entity in entities:
+        names = {normalize_name(name) for name in entity.names()} - {""}
+        counts[entity.id] = sum(
+            len(re.findall(rf"(?<= ){re.escape(name)}s?(?= )", joined)) for name in names
+        )
+    return counts
 
 
 def _near_mention(target: str, buckets: dict[tuple[int, str], list[str]]) -> bool:
