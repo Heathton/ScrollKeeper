@@ -176,7 +176,7 @@ The summary prompt also carries a **background** block, labelled as context only
 
 Both the summary and fact-extraction prompts explain how the table plays: the game master's narration is authoritative, out-of-character banter and running jokes are not events, a player's guess stays a guess until the game master confirms it, and the game master's description wins over a player's nickname.
 
-The session notes use fixed sections (Session Overview, Party Status at Start, one section per major scene, Losses & Costs, Decisions, Open Threads) and give a roll or damage number only when it changed the story or carries into the next session. The read-aloud recap is epic third-person past-tense narration that always opens with "When we last left our intrepid adventurers,", may add sensory colour but no actions, motives or outcomes the transcript doesn't show, quotes only what was actually said, and keeps a game number only when it is dramatic or matters to the story.
+The session notes use fixed sections (Session Overview, Party Status at Start, one section per major scene, Losses & Costs, Decisions, Open Threads) and give a roll or damage number only when it changed the story or carries into the next session. The read-aloud recap is 300–450 words (about two to three minutes aloud; a longer one gets one retry to shorten it) of epic third-person past-tense narration that always opens with "When we last left our intrepid adventurers,", may add sensory colour but no actions, motives or outcomes the transcript doesn't show, quotes only what was actually said, and keeps a game number only when it is dramatic or matters to the story.
 
 Logs go to stdout. The bot never starts other containers and does not need the Docker socket.
 
