@@ -33,7 +33,7 @@ class SummaryPromptTests(unittest.TestCase):
             self.assertIn(f"`## {heading}`", system)
         self.assertIn(f'Begin with exactly "{RECAP_OPENING}"', system)
         self.assertIn("third person and past tense", system)
-        self.assertIn("No headings, bullet lists, citations, or numbers from the game", system)
+        self.assertIn("Use a game number (a\nroll, damage, hit points, a spell level) only when it is dramatic", system)
         self.assertIn("Quote dialogue only if someone actually said it", system)
         self.assertNotIn("Background, from earlier sessions", system)
 

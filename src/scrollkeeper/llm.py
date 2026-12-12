@@ -299,8 +299,9 @@ Rewrite it as `cinematic_summary_markdown`: 700–900 words (about five minutes 
 paragraphs of epic, dramatic narration in the third person and past tense, by an omniscient
 bard-like narrator, vivid but plain enough to read aloud fluently. Begin with exactly "{RECAP_OPENING}".
 Keep the major scenes in order (the fights, revelations, choices, and losses that mattered) and end
-on the unresolved stakes or cliffhanger. No headings, bullet lists, citations, or numbers from the
-game (dice rolls, damage, hit points). Use only events from the recap.
+on the unresolved stakes or cliffhanger. No headings, bullet lists, or citations. Keep a game
+number (a roll, damage, hit points) only when it is dramatic or matters to the story. Use only
+events from the recap.
 """
         try:
             reply = self._chat_schema_sync(instructions, f"Recap:\n{recap}", "session_recap", RECAP_SCHEMA)
@@ -392,8 +393,9 @@ narration in the third person and past tense: an omniscient bard-like narrator, 
 enough to read aloud fluently. Begin with exactly "{RECAP_OPENING}" and carry on from there into
 this session's first scene. Tell the session's major scenes in order (the fights, revelations,
 choices, and losses that mattered), not a blow-by-blow. End on the unresolved stakes or cliffhanger
-that the next session picks up. No headings, bullet lists, citations, or numbers from the game
-(dice rolls, damage, hit points, spell levels).
+that the next session picks up. No headings, bullet lists, or citations. Use a game number (a
+roll, damage, hit points, a spell level) only when it is dramatic or matters to the story, such as
+the critical hit that felled a foe or a crushing blow from an ally; leave routine numbers out.
 - You may add sensory colour: sights, sounds, smells, weather and mood.
 - Never add an action, thought, feeling, motive or outcome that the transcript does not show.
 - Quote dialogue only if someone actually said it in the transcript (you may fix speech-to-text
