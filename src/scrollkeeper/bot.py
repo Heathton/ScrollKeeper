@@ -480,6 +480,26 @@ def build_bot(settings: Settings) -> commands.Bot:
         if await _wiki_update(ctx, wiki.add_alias(entity.campaign_id, entity, alias.strip(), on_wait=ctx.send)):
             await ctx.reply(f"Added alias **{alias.strip()}** to #{entity.id} {entity.canonical_name}.")
 
+    @bot.command(name="pronounce")
+    async def pronounce(ctx: commands.Context, ref: str, *, respelling: str = "") -> None:
+        if ctx.guild is None:
+            await ctx.reply("This command must be used in a server.")
+            return
+        entity = await _one_entity(ctx, ref)
+        if entity is None:
+            return
+        respelling = " ".join(respelling.split())
+        if not respelling and not entity.pronunciation:
+            await ctx.reply(f"#{entity.id} {entity.canonical_name} has no pronunciation set.")
+            return
+        await wiki.set_pronunciation(entity.campaign_id, entity, respelling)
+        if respelling:
+            await ctx.reply(
+                f"Narrated audio now says #{entity.id} **{entity.canonical_name}** (and its aliases) as **{respelling}**."
+            )
+        else:
+            await ctx.reply(f"Cleared the pronunciation of #{entity.id} {entity.canonical_name}.")
+
     @bot.command(name="pin-fact")
     async def pin_fact(ctx: commands.Context, ref: str, *, text: str) -> None:
         if ctx.guild is None:

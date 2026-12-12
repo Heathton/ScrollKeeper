@@ -61,6 +61,8 @@ class Entity:
     short_description: str = ""
     merged_into: int | None = None
     status: str = ""  # Quests only: offered, active, completed, failed or abandoned.
+    # Text-to-speech respelling of the entity's names ("pep-EE"); see `wiki.speech_text`.
+    pronunciation: str = ""
 
     def names(self) -> list[str]:
         return [self.canonical_name, *self.aliases]

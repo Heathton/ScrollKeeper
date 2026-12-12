@@ -250,6 +250,11 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE sessions ADD COLUMN processing_started_at TEXT;
     """,
+    # 8: entity pronunciations (#48). A respelling for text-to-speech ("pep-EE"), applied only
+    # to narrated audio; recap text, Discord posts and the wiki keep the real spelling.
+    """
+    ALTER TABLE entities ADD COLUMN pronunciation TEXT NOT NULL DEFAULT '';
+    """,
 ]
 
 # A session's number: the next one in its campaign.
@@ -865,6 +870,15 @@ class Storage:
             self._insert_alias(conn, entity_id, new_name, old_name)
             self._touch_entity(conn, entity_id)
 
+    def set_entity_pronunciation(self, entity_id: int, pronunciation: str) -> None:
+        """Set (or, with "", clear) the text-to-speech respelling of an entity's names."""
+        with self.connection() as conn:
+            conn.execute(
+                "UPDATE entities SET pronunciation = ? WHERE id = ?",
+                (" ".join(pronunciation.split()), entity_id),
+            )
+            self._touch_entity(conn, entity_id)
+
     def set_entity_status(self, entity_id: int, status: str) -> None:
         with self.connection() as conn:
             conn.execute("UPDATE entities SET status = ? WHERE id = ?", (status, entity_id))
@@ -913,6 +927,10 @@ class Storage:
             for alias in [source["canonical_name"], *[row["alias"] for row in aliases]]:
                 self._insert_alias(conn, target_id, target["canonical_name"], alias)
             conn.execute("DELETE FROM pages WHERE entity_id = ?", (source_id,))
+            if not target["pronunciation"] and source["pronunciation"]:
+                conn.execute(
+                    "UPDATE entities SET pronunciation = ? WHERE id = ?", (source["pronunciation"], target_id)
+                )
             conn.execute(
                 "UPDATE entities SET merged_into = ? WHERE merged_into = ? OR id = ?",
                 (target_id, source_id, source_id),
@@ -1513,6 +1531,7 @@ class Storage:
             short_description=row["short_description"] or "",
             merged_into=row["merged_into"],
             status=row["status"] or "",
+            pronunciation=row["pronunciation"] or "",
         )
 
 

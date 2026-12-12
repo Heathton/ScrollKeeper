@@ -53,6 +53,7 @@ Entities are referred to by `#id`, name or alias. Put names with spaces in quote
 - `!merge-entity <from> <into>`: merge a duplicate; its facts move over and its names become aliases
 - `!rename-entity <entity> <new name>`: change the canonical name (the old name stays as an alias)
 - `!add-alias <entity> <alias>`: add another name, nickname or common mis-transcription
+- `!pronounce <entity> [respelling]`: set how text-to-speech says the entity's name and aliases, as a respelling with the stressed syllable in caps (`!pronounce Pippi pep-EE`); with no respelling, clear it. The respelling is shown by `!entity` and on the wiki page as "Pronounced: …", and applied only to narrated audio: recaps, Discord posts and the wiki keep the real spelling
 - `!pin-fact <entity> <text>`: add an authoritative fact; pinned facts override anything that conflicts
 - `!correct-fact <fact-id> <text>`: replace a wrong fact with a pinned one (the old fact is kept as history)
 - `!retract-fact <fact-id> [reason]`: withdraw a wrong fact
