@@ -10,7 +10,7 @@ from discord.ext import voice_recv
 
 from .config import Settings
 from .llm import LocalAIService
-from .health import Heartbeat, start_health_server
+from .health import Heartbeat
 from .journal import MAX_UPLOAD_BYTES, JournalImporter, parse_rules
 from .models import ENTITY_TYPES, Entity, SessionArtifacts
 from .embeddings import EMBEDDING_MODELS, LocalEmbedder

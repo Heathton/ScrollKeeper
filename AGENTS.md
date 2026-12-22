@@ -68,5 +68,6 @@ PYTHONPATH=src python -m unittest discover -s tests
 ```
 
 - Add or update tests for every behaviour change. Tests must not need the network, a Discord connection, a GPU, or downloaded models: fake HTTP responses and audio inputs.
+- CI (`.github/workflows/ci.yml`) runs on every pull request: the tests on Python 3.11 (none may be skipped), `ruff check` for real mistakes, and a build of both images. Run `ruff check .` locally too, and don't hand over a PR with failing checks.
 - Run the full suite before committing, and state the result in the PR. If a test cannot run in your environment (for example, missing dependencies), say so in the PR rather than skipping silently.
 - Voice capture can't be tested end to end by an agent. List the manual checks the operator should run (a short test session on a test Discord server) in the PR body.
