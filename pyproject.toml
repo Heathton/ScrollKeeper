@@ -24,6 +24,15 @@ dependencies = [
   "tokenizers>=0.15",
 ]
 
+[dependency-groups]
+# What installs the bot in its image, locked with everything else (requirements.lock).
+image = [
+  # Vendors a certifi without the distrusted eMudhra G3 root (#31).
+  "pip>=26.2.2",
+  "setuptools>=68",
+  "wheel",
+]
+
 [project.scripts]
 scrollkeeper = "scrollkeeper.main:main"
 

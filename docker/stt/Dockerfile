@@ -15,10 +15,11 @@ RUN apt-get update \
 
 WORKDIR /service
 
-COPY requirements.txt .
-# pip >= 26.2.2 vendors a certifi without the distrusted eMudhra G3 root (#31).
-RUN pip install --no-cache-dir -U "pip>=26.2.2" \
-    && pip install --no-cache-dir -r requirements.txt
+# Exactly the locked versions, so a rebuild can't pick up new ones (#39). The second command
+# installs nothing: it fails the build if requirements.txt changed and the lock didn't.
+COPY requirements.txt requirements.lock ./
+RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r requirements.lock \
+    && pip install --no-cache-dir --no-index -r requirements.txt
 
 COPY --from=models /models /models
 COPY pipeline.py app.py ./

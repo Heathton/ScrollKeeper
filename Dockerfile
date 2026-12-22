@@ -11,11 +11,16 @@ RUN apt-get update \
 
 WORKDIR /app
 
+# Exactly the locked versions, so a rebuild can't pick up new ones (#39). README.md says how to
+# refresh the lock.
+COPY requirements.lock ./
+RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r requirements.lock
+
 COPY pyproject.toml README.md ./
 COPY src ./src
-# pip >= 26.2.2 vendors a certifi without the distrusted eMudhra G3 root (#31).
-RUN pip install --no-cache-dir -U "pip>=26.2.2" \
-    && pip install --no-cache-dir .
+# Adds the bot and discord-ext-voice-recv (from its pinned commit). --no-index keeps PyPI out of
+# it: if pyproject.toml needs something the lock doesn't have, the build fails.
+RUN pip install --no-cache-dir --no-index --no-build-isolation .
 
 EXPOSE 8080
 
