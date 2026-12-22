@@ -622,7 +622,7 @@ class NarratedRecapTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(channel.messages), 1)
         self.assertIn("narrated recap attached", channel.messages[0])
-        self.assertIn("!play-recap", channel.messages[0])
+        self.assertIn("/recap play", channel.messages[0])
         self.assertEqual([name for name, _ in channel.files], ["session-12-notes.md", "session-12-recap.ogg"])
         self.assertEqual(channel.files[1][1], b"OggS-audio")
 
@@ -737,7 +737,7 @@ class NarratedRecapTests(unittest.IsolatedAsyncioTestCase):
         client = FakeVoiceClient(self.table)
         ctx = self._ctx(FakeMember(self.table), voice_client=client)
         await self.bot.get_command("leave").callback(ctx)
-        self.assertEqual(ctx.replies, ["A session is recording. Use `!end-session` to stop it."])
+        self.assertEqual(ctx.replies, ["A session is recording. Use `/session end` to stop it."])
         self.assertFalse(client.disconnected)
 
     async def test_leave_disconnects_an_idle_bot(self) -> None:

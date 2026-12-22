@@ -104,7 +104,7 @@ class CampaignWiki:
         """Extract facts from a session transcript, then rewrite every page they touched.
 
         Re-running for the same session retracts that session's earlier observed facts first, so
-        `!reprocess-llm` replaces rather than duplicates them.
+        `/session redo` with `notes-only` replaces rather than duplicates them.
         """
         async with self.campaign_lock(campaign_id):
             return await self._process_session(campaign_id, session_id, timed_transcript, on_wait, on_progress)
@@ -155,7 +155,7 @@ class CampaignWiki:
         return report
 
     async def ensure_player_characters(self, campaign_id: int) -> list[int]:
-        """Create a Character entity for every `!register-character` name that has none yet."""
+        """Create a Character entity for every `/character` name that has none yet."""
 
         def ensure() -> list[int]:
             created = []
@@ -562,7 +562,7 @@ class CampaignWiki:
 
     def speech_text(self, campaign_id: int, text: str) -> str:
         """`text` (blocking) as it should be sent to text-to-speech: markdown stripped and every
-        entity name or alias replaced by its respelling (`!pronounce`). The only place
+        entity name or alias replaced by its respelling (`/wiki pronounce`). The only place
         respellings are applied; nothing else stores or shows the respelled text."""
         return speech_text(self.storage.list_entities(campaign_id), text)
 
@@ -656,7 +656,7 @@ class CampaignWiki:
 # One layout per entity type: what the opening paragraph covers, then `##` sections (heading,
 # guidance) in order, each written only when facts support it. Quest details live on the Quest
 # page; other pages get a "Quests" list built from current data when shown (`linked_quests`). Changing a layout affects pages as
-# they are next rewritten; `!rebuild-pages` applies it to every page at once.
+# they are next rewritten; `/admin rebuild-pages` applies it to every page at once.
 Layout = tuple[str, list[tuple[str, str]]]
 
 # Only Quest pages get Open Questions: a page sees only its own facts, so on other types the model
@@ -1075,7 +1075,7 @@ def duplicate_reason(first: Entity, second: Entity) -> str | None:
 def format_change_report(report: WikiChangeReport) -> str:
     lines = ["### Campaign wiki"]
     if report.error:
-        lines.append(f"The wiki update failed: {report.error[:500]}. Run `!reprocess-llm` to retry.")
+        lines.append(f"The wiki update failed: {report.error[:500]}. Run `/session redo` with `notes-only` to retry.")
         return "\n".join(lines)
     summary = f"{report.facts_added} fact(s) recorded"
     if report.facts_retracted:
@@ -1088,7 +1088,7 @@ def format_change_report(report: WikiChangeReport) -> str:
     if report.updated_entities:
         lines.append("**Updated:** " + ", ".join(f"#{e.id} {e.canonical_name}" for e in report.updated_entities))
     if report.possible_duplicates:
-        lines.append("**Possible duplicates** (`!merge-entity <from> <into>` to merge):")
+        lines.append("**Possible duplicates** (`/wiki merge <from> <into>` to merge):")
         lines.extend(
             f"- #{c.first.id} {c.first.canonical_name} ({c.first.type}) / "
             f"#{c.second.id} {c.second.canonical_name} ({c.second.type}): {c.reason}"
@@ -1109,7 +1109,7 @@ def format_change_report(report: WikiChangeReport) -> str:
 def format_change_line(report: WikiChangeReport) -> str:
     """One line for the session-complete post; `format_change_report` has the full detail."""
     if report.error:
-        return f"Campaign wiki update failed: {report.error[:300]}. Run `!reprocess-llm` to retry."
+        return f"Campaign wiki update failed: {report.error[:300]}. Run `/session redo` with `notes-only` to retry."
     parts = [f"{report.facts_added} fact(s)"]
     if report.new_entities:
         parts.append(f"{len(report.new_entities)} new")

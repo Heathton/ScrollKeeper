@@ -456,7 +456,7 @@ class SessionCaptureTests(unittest.IsolatedAsyncioTestCase):
         self.storage.queue_session(session_id)
         self.manager._ensure_worker(1)
         await self.drain_queue()
-        self.assertIn("register-character", self.completions[0][3])
+        self.assertIn("/character", self.completions[0][3])
 
     # --- restart recovery ---------------------------------------------------------------
 

@@ -109,7 +109,7 @@ async def connect_fresh(guild: discord.Guild, voice_channel: discord.VoiceChanne
 class SessionAudioSink(voice_recv.AudioSink):
     """Receives Opus packets on voice_recv's packet thread and hands them to the session recorder.
 
-    Only users who ran `!register-character` are recorded; bots never are. Who a user is gets
+    Only users who ran `/character` are recorded; bots never are. Who a user is gets
     decided once, on their first packet, and cached for the session.
     """
 
@@ -168,7 +168,7 @@ class SessionAudioSink(voice_recv.AudioSink):
         self.manager.post_threadsafe(
             self.session.text_channel_id,
             "**Recording is broken:** voice audio is arriving that I can't decrypt, so some or all of it isn't being "
-            "saved. Run `!end-session` and then `!start-session` to reconnect me. If this message comes back, "
+            "saved. Run `/session end` and then `/session start` to reconnect me. If this message comes back, "
             "it's a bot problem that players can't fix: tell the bot's operator.",
         )
 
@@ -184,7 +184,7 @@ class SessionAudioSink(voice_recv.AudioSink):
             else:
                 self.manager.post_threadsafe(
                     self.session.text_channel_id,
-                    f"**{display_name}** is speaking but hasn't run `!register-character`, so they are not being recorded.",
+                    f"**{display_name}** is speaking but hasn't run `/character`, so they are not being recorded.",
                 )
         self.speakers[user.id] = speaker
         return speaker
@@ -214,7 +214,7 @@ class SessionManager:
         self.spool_dir = spool_dir
         self.audio_retention_days = audio_retention_days
         self.active_sessions: dict[int, ActiveSession] = {}
-        self._starting: set[int] = set()  # Guilds whose `!start-session` is still connecting.
+        self._starting: set[int] = set()  # Guilds whose `/session start` is still connecting.
         self.processing_tasks: dict[int, asyncio.Task] = {}
         self.statuses: dict[int, SessionStatus] = {}
         self._completion_handler: CompletionHandler | None = None
@@ -317,7 +317,7 @@ class SessionManager:
         """
         existing = self.active_sessions.get(guild_id)
         if existing is not None and not existing.closed:
-            raise RuntimeError("Cannot switch campaigns while a session is recording. Use `!end-session` first.")
+            raise RuntimeError("Cannot switch campaigns while a session is recording. Use `/session end` first.")
         try:
             return await asyncio.to_thread(self.storage.switch_campaign, guild_id, name)
         except ValueError as exc:
@@ -439,7 +439,7 @@ class SessionManager:
             raise RuntimeError("No saved session was found to reprocess in the active campaign.")
         if row["journal_id"]:
             raise RuntimeError(
-                f"Session #{row['number']} is a recap imported from the journal; run `!import-journal` again to update it."
+                f"Session #{row['number']} is a recap imported from the journal; run `/admin import` again to update it."
             )
         return row
 
@@ -488,7 +488,7 @@ class SessionManager:
             if attempts > MAX_PROCESSING_ATTEMPTS:
                 message = (
                     f"Processing was interrupted {attempts - 1} times; giving up. "
-                    "Check the bot logs, then use `!reprocess-session` to try again."
+                    "Check the bot logs, then use `/session redo` to try again."
                 )
                 log.error("Session %s: %s", session.session_id, message)
                 await asyncio.to_thread(self.storage.set_session_status, session.session_id, "failed")
@@ -548,7 +548,7 @@ class SessionManager:
             transcribed_segments = sum(1 for segment in segments if (segment["transcript_text"] or "").strip())
             if transcribed_segments == 0:
                 raise RuntimeError(
-                    "No transcript text exists for this session yet. Run `!reprocess-session` first."
+                    "No transcript text exists for this session yet. Run `/session redo` first."
                 )
             log.info(
                 "Skipping speech-to-text for session %s and reusing %s existing transcript segment(s)",
@@ -679,7 +679,7 @@ class SessionManager:
         if path is None:
             raise RuntimeError(
                 f"Session #{resolved} has no narrated recap. Text-to-speech may be off or have failed; "
-                "`!reprocess-llm` renders it again."
+                "`/session redo` with `notes-only` renders it again."
             )
         return resolved, path
 
@@ -704,14 +704,14 @@ class SessionManager:
         tracks = await asyncio.to_thread(self._tracks_for_processing, session)
         if not tracks:
             raise RuntimeError(
-                "No audio was recorded for this session. Only players who have run `!register-character` are recorded."
+                "No audio was recorded for this session. Only players who have run `/character` are recorded."
             )
         durations = await asyncio.to_thread(self._track_durations, tracks)
         total = timedelta(seconds=int(sum(durations)))
         log.info("Session %s: transcribing %s track(s), %s of audio", session.session_id, len(tracks), total)
         await notify(
             f"Transcribing {len(tracks)} speaker track(s) ({format_offset(total)} of audio in total). "
-            "This can take a while; `!session-status` shows progress."
+            "This can take a while; `/session status` shows progress."
         )
         transcribed = 0
         transcribed_seconds = 0.0
@@ -760,7 +760,7 @@ class SessionManager:
             raise RuntimeError(
                 f"Speech-to-text found only {words} word(s) in {format_offset(timedelta(seconds=int(transcribed_seconds)))} "
                 "of audio, so the recording is probably broken. The summary and wiki were not updated. "
-                "If the transcript is right after all, `!reprocess-llm` summarizes it anyway."
+                "If the transcript is right after all, `/session redo` with `notes-only` summarizes it anyway."
             )
         if skipped:
             await notify(f"Could not decode the audio of: {', '.join(skipped)}. The transcript is missing them.")
@@ -976,7 +976,7 @@ class SessionManager:
         log.warning("Session %s: no speech recorded for %s minutes with players in voice", session.session_id, minutes)
         await self._channel_notifier(session.text_channel_id)(
             f"**No voice recorded for {minutes} minutes.** If people have been talking, the recording is broken: "
-            "run `!end-session` and then `!start-session` to reconnect me. If it's just a quiet moment or a break, "
+            "run `/session end` and then `/session start` to reconnect me. If it's just a quiet moment or a break, "
             "ignore this."
         )
 

@@ -1,4 +1,4 @@
-"""`!help`, and the replies to mistyped or incomplete commands.
+"""`!help` and `/help`, and the replies to mistyped or incomplete `!` commands.
 
 What it shows lives on each command in `bot.py`: `help` (the first line is the summary), `usage`,
 and `extras` with a `topic` and an `example`.
@@ -10,6 +10,7 @@ import logging
 from typing import Iterable
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 log = logging.getLogger(__name__)
@@ -50,22 +51,41 @@ def usage_text(command: commands.Command, prefix: str) -> str:
 
 
 def overview(all_commands: Iterable[commands.Command], prefix: str) -> list[str]:
-    """The `!help` text as messages, split between topics so each fits in one Discord message."""
-    by_topic: dict[str, list[commands.Command]] = {topic: [] for topic in TOPICS}
-    for command in all_commands:
-        if not command.hidden and command.extras.get("topic") in by_topic:
-            by_topic[command.extras["topic"]].append(command)
-    blocks = [
-        f"**ScrollKeeper** records your sessions, keeps the campaign wiki, and answers questions about the story.\n"
+    """The `!help` text."""
+    return _messages(
         f"New here? Run `{prefix}register-character <your character>` so your voice is recorded. "
-        f"`{prefix}help <command>` shows an example."
+        f"`{prefix}help <command>` shows an example. These also exist as slash commands: see `/help`.",
+        [
+            (command.extras["topic"], f"{usage_line(command, prefix)}: {command.short_doc}")
+            for command in all_commands
+            if "topic" in command.extras
+        ],
+    )
+
+
+def slash_overview(all_commands: Iterable[app_commands.Command | app_commands.Group]) -> list[str]:
+    """The `/help` text."""
+    listed = []
+    for command in all_commands:
+        if "topic" not in command.extras:  # a group, or /help itself
+            continue
+        arguments = [f"<{p.display_name}>" if p.required else f"[{p.display_name}]" for p in command.parameters]
+        usage = " ".join([f"/{command.qualified_name}", *arguments])
+        listed.append((command.extras["topic"], f"`{usage}`: {command.description}"))
+    return _messages("New here? Run `/character` with your character's name so your voice is recorded.", listed)
+
+
+def _messages(introduction: str, listed: list[tuple[str, str]]) -> list[str]:
+    """The introduction and the (topic, line) pairs, split between topics to fit Discord's message limit."""
+    messages = [
+        "**ScrollKeeper** records your sessions, keeps the campaign wiki, and answers questions about the story.\n"
+        + introduction
     ]
-    for topic, listed in by_topic.items():
-        if listed:
-            lines = [f"{usage_line(command, prefix)}: {command.short_doc}" for command in listed]
-            blocks.append("\n".join([f"**{topic}**", *lines]))
-    messages = [blocks[0]]
-    for block in blocks[1:]:
+    for topic in TOPICS:
+        lines = [line for line_topic, line in listed if line_topic == topic]
+        if not lines:
+            continue
+        block = "\n".join([f"**{topic}**", *lines])
         if len(messages[-1]) + 2 + len(block) <= MESSAGE_LIMIT:
             messages[-1] += "\n\n" + block
         else:

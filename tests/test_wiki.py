@@ -522,7 +522,7 @@ class HelperTests(unittest.TestCase):
     def test_change_report_shows_error(self) -> None:
         text = format_change_report(WikiChangeReport(error="boom"))
         self.assertIn("boom", text)
-        self.assertIn("!reprocess-llm", text)
+        self.assertIn("/session redo", text)
 
     def test_change_line_counts_what_changed(self) -> None:
         ward = Entity(1, 1, "Location", "Old Ward")
@@ -533,7 +533,7 @@ class HelperTests(unittest.TestCase):
             format_change_line(report),
             "Campaign wiki: 19 fact(s) · 1 new · 2 page(s) updated · 1 failed: Belamour",
         )
-        self.assertIn("!reprocess-llm", format_change_line(WikiChangeReport(error="boom")))
+        self.assertIn("/session redo", format_change_line(WikiChangeReport(error="boom")))
 
 
 class SchemaRequestTests(unittest.TestCase):

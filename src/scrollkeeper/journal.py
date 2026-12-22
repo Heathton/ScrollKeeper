@@ -596,10 +596,10 @@ class JournalImporter:
     async def begin(self, guild_id: int, campaign_id: int, text_channel_id: int, raw: bytes) -> ImportPlan:
         """Check the export, store it, and start importing it in the background."""
         if self.is_running(guild_id):
-            raise RuntimeError("A journal import is already running in this server. `!import-status` shows its progress.")
+            raise RuntimeError("A journal import is already running in this server. `/admin import-status` shows its progress.")
         plan = await asyncio.to_thread(lambda: plan_import(parse_export(raw), self.rules))
         if not plan.entries:
-            raise RuntimeError("Nothing in this export matches the import rules; see `!import-journal preview`.")
+            raise RuntimeError("Nothing in this export matches the import rules; see `/admin import` with `preview`.")
         job_id = await asyncio.to_thread(self._store_upload, guild_id, campaign_id, text_channel_id, raw)
         job = await asyncio.to_thread(self._job_row, job_id)
         self._spawn(job, resumed=False)
@@ -630,7 +630,7 @@ class JournalImporter:
             await self._notify(
                 channel,
                 f"Journal import #{job_id} was interrupted {attempts - 1} times; giving up. "
-                "Check the bot logs, then run `!import-journal` again (finished entries are skipped).",
+                "Check the bot logs, then run `/admin import` again (finished entries are skipped).",
             )
             return
         try:
@@ -936,7 +936,7 @@ def format_import_report(report: JournalImportReport) -> str:
     skipped.append(f"{plan.empty} empty, {plan.archived} archived")
     lines.append("**Skipped:** " + "; ".join(skipped) + ".")
     if report.failures:
-        lines.append("**Not imported** (retried by the next `!import-journal` with this export):")
+        lines.append("**Not imported** (retried by the next `/admin import` with this export):")
         lines.extend(_capped(report.failures))
     if report.page_failures:
         lines.append("**Pages not updated** (retried on the next run): " + ", ".join(report.page_failures[:REPORT_LIST_LIMIT]))
@@ -944,7 +944,7 @@ def format_import_report(report: JournalImportReport) -> str:
         lines.append("**Needs review:**")
         lines.extend(_capped(report.review))
     if report.possible_duplicates:
-        lines.append("**Possible duplicates** (`!merge-entity <from> <into>` to merge):")
+        lines.append("**Possible duplicates** (`/wiki merge <from> <into>` to merge):")
         lines.extend(
             _capped(
                 [
