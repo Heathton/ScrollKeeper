@@ -24,6 +24,7 @@ ScrollKeeper is a Discord bot for tabletop campaigns. It can join a voice channe
 - `!end-session`: stop recording, finalize transcript, write the summary, update the campaign wiki, and post a short result: the read-aloud recap and a one-line wiki report, with the full session notes and wiki change report attached as `session-<n>-notes.md`, and the narrated recap as `session-<n>-recap.ogg` when text-to-speech is configured (see [Narrated recap](#narrated-recap))
 - `!play-recap [number]`: play a session's narrated recap in your voice channel (default: the active campaign's latest processed session). The bot joins your channel and leaves when it finishes. While a session is recording it only plays in the recorded channel (its own playback is not recorded).
 - `!stop`: stop recap playback (a recording carries on)
+- `!leave`: disconnect the bot from voice, stopping any recap. Refused while a session is recording; use `!end-session` instead.
 - `!campaign-question <question>`: ask about the campaign. Answers come from wiki pages and session summaries and cite their sources (see [Campaign questions](#campaign-questions))
 - `!deep-question <question>`: the same, but also searches session transcripts (slower to read, but finds what never made it into the notes)
 - `!reindex`: rebuild the search index and re-embed everything (needs the Manage Server permission). Rarely needed: the index updates itself after every change and when the embedding model changes
