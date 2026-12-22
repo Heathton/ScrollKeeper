@@ -74,10 +74,12 @@ def session_complete_post(artifacts: SessionArtifacts) -> tuple[str, str, str]:
     """The session-complete message, the attachment's filename, and the attached Markdown."""
     number = artifacts.session_number or artifacts.session_id
     header = f"## Session {number}" + (f" ({artifacts.session_date})" if artifacts.session_date else "")
-    post = [header, "", artifacts.cinematic_summary_markdown]
+    warning = [artifacts.audio_warning, ""] if artifacts.audio_warning else []
+    post = [header, "", *warning, artifacts.cinematic_summary_markdown]
     notes = [
         header.replace("## ", "# ", 1),
         "",
+        *warning,
         "## Session Notes",
         "",
         artifacts.session_notes_markdown,

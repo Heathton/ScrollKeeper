@@ -20,8 +20,12 @@ DISCORD_IMPORT_ERROR: str | None = None
 try:
     from scrollkeeper.session_manager import (
         MAX_PROCESSING_ATTEMPTS,
-        QUIET_WARNING_SECONDS,
-        UNREADABLE_WARNING_PACKETS,
+        QUIET_SECONDS,
+        RECONNECT_DELAYS,
+        RECONNECT_RESET_SECONDS,
+        REJOIN_SECONDS,
+        RESTORE_SECONDS,
+        UNREADABLE_PACKETS,
         SessionAudioSink,
         SessionManager,
         is_dave_encrypted,
@@ -72,6 +76,10 @@ class FakeVoiceClient:
         self.connected = connected
         self.sink = None
         self.disconnects: list[bool] = []
+        self.playing = False
+
+    def is_playing(self) -> bool:
+        return self.playing
 
     def is_connected(self) -> bool:
         return self.connected
@@ -100,8 +108,10 @@ class FakeVoiceChannel:
         self.guild = guild
         self.members: list = []
         self.error: Exception | None = None
+        self.connects = 0
 
     async def connect(self, cls=None) -> FakeVoiceClient:
+        self.connects += 1
         await asyncio.sleep(0)
         if self.guild.voice_client is not None:
             raise RuntimeError("Already connected to a voice channel.")  # as discord.py does
@@ -178,10 +188,13 @@ class SessionCaptureTests(unittest.IsolatedAsyncioTestCase):
 
     def make_sink(self) -> tuple[SessionAudioSink, list]:
         submitted: list = []
-        recorder = types.SimpleNamespace(submit=lambda *args: submitted.append(args))
+        recorder = types.SimpleNamespace(submit=lambda *args: submitted.append(args), stop=lambda: None)
         session = self.manager._session_from_row(self.storage.get_session(self.storage.create_session(1, 2, 3, None)))
         session.recorder = recorder
-        return SessionAudioSink(self.manager, session), submitted
+        sink = session.sink = SessionAudioSink(self.manager, session)
+        speakers = {5: 10, 6: 20}
+        sink._voice_client = types.SimpleNamespace(_get_id_from_ssrc=speakers.get)  # as `listen` sets it
+        return sink, submitted
 
     @staticmethod
     def voice(timestamp: int = 0, payload: bytes = VOICE, ssrc: int = 5):
@@ -220,59 +233,53 @@ class SessionCaptureTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(is_dave_encrypted(b"\xfc" * 20 + bytes([3]) + b"\xfa\xfa"))  # supplement too small
         self.assertFalse(is_dave_encrypted(b"\xfc" * 20 + bytes([200]) + b"\xfa\xfa"))  # bigger than the packet
 
-    def test_sink_drops_still_encrypted_packets_and_warns_once(self) -> None:
+    def test_sink_drops_still_encrypted_packets_and_reports_them(self) -> None:
         sink, submitted = self.make_sink()
-        posted: list[str] = []
-        self.manager.post_threadsafe = lambda _channel, message: posted.append(message)
         player = types.SimpleNamespace(id=10, display_name="mira#1", bot=False)
-        with self.assertLogs("scrollkeeper.session_manager", "ERROR"):
-            for index in range(UNREADABLE_WARNING_PACKETS * 3):
-                sink.write(player, self.voice(index * FRAME_SAMPLES, payload=DAVE_FRAME))
+        for index in range(UNREADABLE_PACKETS):
+            self.assertEqual(sink.take_unreadable(), "")
+            sink.write(player, self.voice(index * FRAME_SAMPLES, payload=DAVE_FRAME))
+        self.assertIn("still DAVE-encrypted", sink.take_unreadable())
+        self.assertEqual(sink.take_unreadable(), "", "reported once, then counted again")
         sink.write(player, self.voice(payload=VOICE))
         self.assertEqual([args[3] for args in submitted], [VOICE])
-        self.assertEqual(len(posted), 1)
-        self.assertIn("Recording is broken", posted[0])
 
-    def test_sink_warns_when_voice_recv_cannot_decrypt(self) -> None:
-        """voice_recv reports a packet it failed to decrypt with no user; silence frames still get through."""
+    def test_sink_reports_packets_voice_recv_cannot_decrypt(self) -> None:
+        """They arrive with no user; silence frames still get through."""
         sink, submitted = self.make_sink()
-        posted: list[str] = []
-        self.manager.post_threadsafe = lambda _channel, message: posted.append(message)
         player = types.SimpleNamespace(id=10, display_name="mira#1", bot=False)
         sink.last_speech_at = 0.0
-        with self.assertLogs("scrollkeeper.session_manager", "ERROR") as logs:
-            for index in range(UNREADABLE_WARNING_PACKETS * 2):
-                sink.write(None, self.voice(index * FRAME_SAMPLES, payload=DAVE_FRAME))
-                if index % 50 == 0:
-                    sink.write(player, self.voice(index * FRAME_SAMPLES, payload=SILENCE))
-        self.assertEqual(len(logs.output), 1)
-        self.assertEqual(len(posted), 1)
-        self.assertIn("Recording is broken", posted[0])
+        for index in range(UNREADABLE_PACKETS):
+            sink.write(None, self.voice(index * FRAME_SAMPLES, payload=DAVE_FRAME))
+            if index % 50 == 0:
+                sink.write(player, self.voice(index * FRAME_SAMPLES, payload=SILENCE))
+        self.assertIn("failed to decrypt", sink.take_unreadable())
         self.assertEqual({args[3] for args in submitted}, {SILENCE})
         self.assertEqual(sink.last_speech_at, 0.0, "silence frames are not recorded speech")
 
-    def test_short_decrypt_gaps_do_not_warn(self) -> None:
+    def test_short_decrypt_gaps_are_not_reported(self) -> None:
         sink, submitted = self.make_sink()
-        posted: list[str] = []
-        self.manager.post_threadsafe = lambda _channel, message: posted.append(message)
         player = types.SimpleNamespace(id=10, display_name="mira#1", bot=False)
         for _ in range(5):  # keys change as people join and leave
-            for _ in range(UNREADABLE_WARNING_PACKETS - 1):
+            for _ in range(UNREADABLE_PACKETS - 1):
                 sink.write(None, self.voice(payload=DAVE_FRAME))
             sink.write(player, self.voice())
-        self.assertEqual(posted, [])
+        self.assertEqual(sink.take_unreadable(), "")
         self.assertEqual(len(submitted), 5)
 
-    def test_one_unreadable_speaker_warns_while_others_record(self) -> None:
+    def test_one_unreadable_speaker_is_reported_while_others_record(self) -> None:
         sink, _ = self.make_sink()
-        posted: list[str] = []
-        self.manager.post_threadsafe = lambda _channel, message: posted.append(message)
         player = types.SimpleNamespace(id=10, display_name="mira#1", bot=False)
-        with self.assertLogs("scrollkeeper.session_manager", "ERROR"):
-            for _ in range(UNREADABLE_WARNING_PACKETS):
-                sink.write(None, self.voice(payload=DAVE_FRAME, ssrc=6))
-                sink.write(player, self.voice(ssrc=5))
-        self.assertEqual(len(posted), 1)
+        for _ in range(UNREADABLE_PACKETS):
+            sink.write(None, self.voice(payload=DAVE_FRAME, ssrc=6))
+            sink.write(player, self.voice(ssrc=5))
+        self.assertIn("ssrc 6", sink.take_unreadable())
+
+    def test_streams_of_no_known_speaker_are_ignored(self) -> None:
+        sink, _ = self.make_sink()
+        for _ in range(UNREADABLE_PACKETS * 2):
+            sink.write(None, self.voice(payload=b"camera" * 20, ssrc=77))
+        self.assertEqual(sink.take_unreadable(), "")
 
     def test_pinned_voice_recv_reports_a_failed_decrypt_with_no_user(self) -> None:
         """The library behaviour the warning relies on; if an upgrade changes it, revisit the sink."""
@@ -343,42 +350,203 @@ class SessionCaptureTests(unittest.IsolatedAsyncioTestCase):
         session = await self.manager.start_session(guild, channel, types.SimpleNamespace(id=3), None)
         await self.manager._stop_recording_session(session)
 
-    async def test_warns_once_when_no_speech_is_recorded(self) -> None:
+    # --- reconnecting --------------------------------------------------------------------
+
+    def make_recording(self):
+        """A guild, its channel, and a session recording there, without the monitor running."""
         guild, channel = self.make_guild()
         sink, _ = self.make_sink()
         session = sink.session
-        session.sink = sink
+        session.closed = False
+        session.voice_client = guild.voice_client = FakeVoiceClient(guild)
+        session.voice_client.listen(sink)
+        return guild, channel, session
+
+    @staticmethod
+    def lose_audio(session) -> None:
+        for _ in range(UNREADABLE_PACKETS):
+            session.sink.write(None, SessionCaptureTests.voice(payload=DAVE_FRAME))
+
+    async def test_reconnects_when_voice_cannot_be_decrypted(self) -> None:
+        guild, _, session = self.make_recording()
+        old, sink = session.voice_client, session.sink
+        await self.manager._fix_unreadable_audio(guild, session, 1000.0)
+        self.assertEqual(old.disconnects, [], "nothing wrong yet")
+
+        self.lose_audio(session)
+        await self.manager._fix_unreadable_audio(guild, session, 1005.0)
+        self.assertEqual(old.disconnects, [True])
+        self.assertIs(session.voice_client, guild.voice_client)
+        self.assertIsNot(session.voice_client, old)
+        self.assertIs(session.voice_client.sink, sink, "the same tracks carry on")
+        self.assertEqual([channel_id for channel_id, _ in self.notices], [session.text_channel_id])
+        self.assertIn("I'm reconnecting", self.notices[0][1])
+
+        await self.manager._fix_unreadable_audio(guild, session, 1010.0)
+        self.assertEqual(len(self.notices), 1)
+
+    async def test_gives_up_after_a_few_reconnects_and_starts_over_later(self) -> None:
+        guild, channel, session = self.make_recording()
+        now = 1000.0
+        with patch("scrollkeeper.session_manager.time.monotonic", side_effect=lambda: now):
+            for _ in range(200):  # over 15 minutes of nothing but unreadable audio
+                self.lose_audio(session)
+                await self.manager._fix_unreadable_audio(guild, session, now)
+                now += 5
+            self.assertEqual(channel.connects, len(RECONNECT_DELAYS))
+            self.assertEqual(len(self.notices), 2)
+            self.assertIn("Recording is broken", self.notices[1][1])
+
+            now += RECONNECT_RESET_SECONDS + 1
+            await self.manager._fix_unreadable_audio(guild, session, now)
+            self.lose_audio(session)
+            await self.manager._fix_unreadable_audio(guild, session, now)
+        self.assertEqual(channel.connects, len(RECONNECT_DELAYS) + 1)
+        self.assertIn("I'm reconnecting", self.notices[2][1])
+
+    async def test_waits_between_reconnects(self) -> None:
+        guild, channel, session = self.make_recording()
+        now = 1000.0
+        connected_at = []
+        with patch("scrollkeeper.session_manager.time.monotonic", side_effect=lambda: now):
+            while channel.connects < len(RECONNECT_DELAYS):
+                before = channel.connects
+                self.lose_audio(session)
+                await self.manager._fix_unreadable_audio(guild, session, now)
+                if channel.connects > before:
+                    connected_at.append(now)
+                now += 5
+        gaps = [later - earlier for earlier, later in zip(connected_at, connected_at[1:])]
+        self.assertEqual(gaps, list(RECONNECT_DELAYS[1:]))
+
+    async def test_a_dropped_connection_is_left_to_discord_py_at_first(self) -> None:
+        guild, channel, session = self.make_recording()
+        old = session.voice_client
+        old.connected = False
+        await self.manager._keep_listening(guild, session, 1000.0)
+        await self.manager._keep_listening(guild, session, 1000.0 + RESTORE_SECONDS - 1)
+        self.assertEqual(channel.connects, 0)
+        await self.manager._keep_listening(guild, session, 1000.0 + RESTORE_SECONDS)
+        self.assertEqual(old.disconnects, [True])
+        self.assertIs(session.voice_client.sink, session.sink)
+
+    async def test_rejoins_at_once_when_the_bot_was_disconnected(self) -> None:
+        guild, channel, session = self.make_recording()
+        await session.voice_client.disconnect(force=True)
+        channel.error = asyncio.TimeoutError()
+        now = 1000.0
+        with patch("scrollkeeper.session_manager.time.monotonic", side_effect=lambda: now):
+            with self.assertRaises(asyncio.TimeoutError):
+                await self.manager._keep_listening(guild, session, now)
+            channel.error = None
+            await self.manager._keep_listening(guild, session, now + REJOIN_SECONDS - 1)
+            self.assertEqual(channel.connects, 1, "waits a moment after a failure")
+            await self.manager._keep_listening(guild, session, now + REJOIN_SECONDS)
+        self.assertTrue(session.voice_client.is_listening())
+
+    async def test_starts_listening_again_when_only_that_stopped(self) -> None:
+        guild, channel, session = self.make_recording()
+        session.voice_client.stop_listening()
+        await self.manager._keep_listening(guild, session, 1000.0)
+        self.assertIs(session.voice_client.sink, session.sink)
+        self.assertEqual(channel.connects, 0)
+
+    async def test_the_monitor_survives_a_failing_check(self) -> None:
+        guild, channel, session = self.make_recording()
+        self.lose_audio(session)
+        with (
+            patch("scrollkeeper.session_manager.MONITOR_SECONDS", 0),
+            patch.object(self.manager, "_keep_listening", side_effect=RuntimeError("boom"), __name__="_keep_listening"),
+            self.assertLogs("scrollkeeper.session_manager", "WARNING"),
+        ):
+            session.reconnect_task = asyncio.create_task(self.manager._monitor_voice_connection(guild, session))
+            for _ in range(200):
+                if channel.connects:
+                    break
+                await asyncio.sleep(0.01)
+            await self.manager._stop_recording_session(session)
+        self.assertEqual(channel.connects, 1)
+        self.assertIsNone(guild.voice_client)
+
+    async def test_ending_a_session_while_reconnecting_leaves_the_channel(self) -> None:
+        guild, channel, session = self.make_recording()
+
+        async def slow_connect(cls=None):
+            guild.voice_client = FakeVoiceClient(guild, connected=False)  # registered before it is connected
+            await asyncio.sleep(60)
+
+        channel.connect = slow_connect
+        session.reconnect_task = asyncio.create_task(self.manager._rejoin(guild, session))
+        while session.voice_client.connected or guild.voice_client is None:
+            await asyncio.sleep(0)
+        await self.manager._stop_recording_session(session)
+        self.assertIsNone(guild.voice_client)
+
+        # discord.py can swallow the cancellation, and connect after all.
+        guild, channel, session = self.make_recording()
+        session.closed = True
+        await self.manager._rejoin(guild, session)
+        self.assertIsNone(guild.voice_client)
+
+    async def test_reconnects_once_when_no_speech_is_recorded(self) -> None:
+        guild, channel, session = self.make_recording()
+        sink = session.sink
         sink.last_speech_at = 1000.0
-        check = self.manager._warn_if_quiet
+        check = self.manager._check_quiet
 
         channel.members = [member(99, bot=True), member(10, muted=True)]
-        await check(guild, session, 1000.0 + QUIET_WARNING_SECONDS * 3)
+        await check(guild, session, 1000.0 + QUIET_SECONDS * 3)
         self.assertEqual(self.notices, [], "nobody unmuted to record")
 
-        start = 1000.0 + QUIET_WARNING_SECONDS * 3
+        start = 1000.0 + QUIET_SECONDS * 3
         channel.members.append(member(20))
-        await check(guild, session, start + QUIET_WARNING_SECONDS - 1)
+        await check(guild, session, start + QUIET_SECONDS - 1)
         self.assertEqual(self.notices, [])
-        for later in (0, 5, QUIET_WARNING_SECONDS * 2):
-            await check(guild, session, start + QUIET_WARNING_SECONDS + later)
+        for later in (0, 5, QUIET_SECONDS * 2):
+            await check(guild, session, start + QUIET_SECONDS + later)
         self.assertEqual(len(self.notices), 1)
         self.assertEqual(self.notices[0][0], session.text_channel_id)
-        self.assertIn("No voice recorded for 5 minutes", self.notices[0][1])
+        self.assertIn("I haven't heard anyone for 5 minutes", self.notices[0][1])
+        self.assertEqual(channel.connects, 1)
+        self.assertIs(session.voice_client.sink, sink)
 
         # Speech arrives, then stops again: that is a new silence.
-        sink.last_speech_at = start + QUIET_WARNING_SECONDS * 4
+        sink.last_speech_at = start + QUIET_SECONDS * 4
         await check(guild, session, sink.last_speech_at + 1)
-        await check(guild, session, sink.last_speech_at + QUIET_WARNING_SECONDS)
-        self.assertEqual(len(self.notices), 2)
+        self.assertIn("I can hear you again", self.notices[1][1])
+        await check(guild, session, sink.last_speech_at + QUIET_SECONDS)
+        self.assertEqual(len(self.notices), 3)
+        self.assertEqual(channel.connects, 2)
 
-    async def test_unregistered_players_do_not_trigger_the_quiet_warning(self) -> None:
-        guild, channel = self.make_guild()
-        sink, _ = self.make_sink()
-        sink.session.sink = sink
-        sink.last_speech_at = 1000.0
+    async def test_anyone_talking_means_the_table_is_not_quiet(self) -> None:
+        """A long scene by one player, or by a game master who isn't recorded."""
+        guild, channel, session = self.make_recording()
+        channel.members = [member(10), member(20), member(30)]
+        now = 1000.0
+        self.manager.post_threadsafe = lambda *_args: None  # "hasn't run /character"
+        with patch("scrollkeeper.session_manager.time.monotonic", side_effect=lambda: now):
+            for speaker in (10, 30):
+                user = types.SimpleNamespace(id=speaker, display_name="someone", bot=False)
+                for _ in range(10):  # says something every 4 minutes
+                    session.sink.write(user, self.voice())
+                    now += QUIET_SECONDS - 60
+                    await self.manager._check_quiet(guild, session, now)
+        self.assertEqual((self.notices, channel.connects), ([], 0))
+
+    async def test_listening_to_a_recap_is_not_a_quiet_table(self) -> None:
+        guild, channel, session = self.make_recording()
+        session.sink.last_speech_at = 1000.0
+        session.voice_client.playing = True
+        channel.members = [member(20)]
+        await self.manager._check_quiet(guild, session, 1000.0 + QUIET_SECONDS * 2)
+        self.assertEqual((self.notices, channel.connects), ([], 0))
+
+    async def test_unregistered_players_do_not_count_as_a_quiet_table(self) -> None:
+        guild, channel, session = self.make_recording()
+        session.sink.last_speech_at = 1000.0
         channel.members = [member(30)]
-        await self.manager._warn_if_quiet(guild, sink.session, 1000.0 + QUIET_WARNING_SECONDS * 2)
-        self.assertEqual(self.notices, [])
+        await self.manager._check_quiet(guild, session, 1000.0 + QUIET_SECONDS * 2)
+        self.assertEqual((self.notices, channel.connects), ([], 0))
 
     # --- processing ---------------------------------------------------------------------
 
@@ -450,6 +618,38 @@ class SessionCaptureTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("only 0 word(s)", self.completions[0][3])
         self.assertFalse(hasattr(self.llm, "summary_input"))
         self.assertEqual(self.llm.extract_calls, [])
+
+    async def test_a_session_with_little_speech_is_flagged(self) -> None:
+        # About 5 s of speech was recorded (see `setUp`).
+        for minutes, interrupted, flagged in ((160, False, True), (160, True, True), (5, False, False)):
+            with self.subTest(minutes=minutes, interrupted=interrupted):
+                session_id, started = self.recorded_session(status="processing")
+                ended = started + timedelta(minutes=minutes)
+                if interrupted:
+                    self.storage.mark_session_interrupted(session_id, ended)
+                else:
+                    for track in self.storage.get_session_tracks(session_id):
+                        self.storage.close_track(track["id"], ended)
+                    self.storage.queue_session(session_id)
+                self.manager._ensure_worker(1)
+                await self.drain_queue()
+                artifacts, error = self.completions[-1][2:]
+                self.assertIsNone(error)
+                if flagged:
+                    self.assertIn("Very little speech was recorded", artifacts.audio_warning)
+                    self.assertIn("in a session of 02:40:00", artifacts.audio_warning)
+                else:
+                    self.assertEqual(artifacts.audio_warning, "")
+
+    async def test_a_session_with_enough_speech_is_not_flagged(self) -> None:
+        self.llm.words_by_user = {10: [("Onward.", 0.0, 31.0)]}
+        session_id, started = self.recorded_session(status="processing")
+        for track in self.storage.get_session_tracks(session_id):
+            self.storage.close_track(track["id"], started + timedelta(minutes=10))
+        self.storage.queue_session(session_id)
+        self.manager._ensure_worker(1)
+        await self.drain_queue()
+        self.assertEqual(self.completions[0][2].audio_warning, "")
 
     async def test_no_tracks_explains_the_opt_in(self) -> None:
         session_id = self.storage.create_session(1, 2, 3, None)

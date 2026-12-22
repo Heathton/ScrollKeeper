@@ -13,6 +13,7 @@ def apply_voice_recv_compatibility_patch() -> None:
     global _PATCH_APPLIED
     if _PATCH_APPLIED:
         return
+    _patch_remove_ssrc()
 
     try:
         import discord
@@ -65,3 +66,30 @@ def apply_voice_recv_compatibility_patch() -> None:
         PacketRouter._do_run = _patched_do_run
 
     _PATCH_APPLIED = True
+
+
+def _patch_remove_ssrc() -> None:
+    """Let someone leave the channel while the bot isn't recording.
+
+    voice_recv assumes it is receiving, and otherwise raises AttributeError, which kills the voice
+    connection's websocket (#54).
+    """
+    try:
+        from discord.ext.voice_recv.voice_client import VoiceRecvClient
+    except ModuleNotFoundError:
+        return
+
+    original = VoiceRecvClient._remove_ssrc
+    if getattr(original, "_scrollkeeper_patched", False):
+        return
+
+    def _patched_remove_ssrc(self: VoiceRecvClient, *, user_id: int) -> None:
+        if self._reader:
+            original(self, user_id=user_id)
+            return
+        ssrc = self._id_to_ssrc.pop(user_id, None)
+        if ssrc is not None:
+            self._ssrc_to_id.pop(ssrc, None)
+
+    _patched_remove_ssrc._scrollkeeper_patched = True
+    VoiceRecvClient._remove_ssrc = _patched_remove_ssrc

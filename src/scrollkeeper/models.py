@@ -164,6 +164,7 @@ class SessionArtifacts:
     # The narrated recap (#49), or why it is missing ("" when text-to-speech is not configured).
     recap_audio_path: Path | None = None
     recap_audio_error: str = ""
+    audio_warning: str = ""  # Set when far less speech was recorded than the session's length suggests.
 
 
 def session_date(started_at: str, imported: bool = False) -> str:
