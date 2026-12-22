@@ -37,9 +37,9 @@ RETENTION_CHECK_SECONDS = 6 * 3600
 # this long) means the audio is broken; real sessions give far more, even counting quiet players.
 MIN_WORDS_PER_AUDIO_MINUTE = 1.0
 MIN_CHECKED_AUDIO_SECONDS = 10 * 60
-# Less speech than this share of a session (at least this long) is flagged in the completion post:
-# most of it was probably not recorded.
-MIN_SPEECH_SHARE = 0.10
+# Less speech than this share of a session (at least this long), from everyone together, is flagged
+# in the completion post: most of it was probably not recorded. Low, because some tables are quiet.
+MIN_SPEECH_SHARE = 0.05
 MIN_CHECKED_SESSION_SECONDS = 10 * 60
 MONITOR_SECONDS = 5
 # Reconnect once this many packets in a row from one speaker could not be decrypted (five seconds
@@ -50,7 +50,7 @@ UNREADABLE_PACKETS = 250
 RECONNECT_DELAYS = (0, 30, 120)
 # Unreadable audio after this long without any is a new problem, with all its attempts.
 RECONNECT_RESET_SECONDS = 10 * 60
-# Reconnect and tell the channel when unmuted players are in voice but nothing was recorded for this long.
+# Reconnect and tell the channel when unmuted players are in voice but nobody was heard for this long.
 QUIET_SECONDS = 5 * 60
 # How long discord.py may try to restore a dropped connection by itself, and the pause between
 # attempts to make a new one.
@@ -96,7 +96,7 @@ class ActiveSession:
     reconnect_task: asyncio.Task | None = None
     interrupted_at: datetime | None = None
     closed: bool = False
-    quiet_since: float = 0.0  # time.monotonic() of the last recorded speech, or of an empty table.
+    quiet_since: float = 0.0  # time.monotonic() of the last speech heard, or of an empty table.
     quiet_warned: bool = False
     disconnected_since: float | None = None
     reconnects: int = 0  # Attempts at the current run of unreadable audio.
@@ -169,13 +169,13 @@ class SessionAudioSink(voice_recv.AudioSink):
             return
         if not silence:
             self._unreadable.pop(packet.ssrc, None)
+            # Whoever it is, hearing them shows that the connection works.
+            self.last_speech_at = time.monotonic()
         speaker = self._speaker(user)
         recorder = self.session.recorder
         if speaker is None or recorder is None:
             return
         recorder.submit(speaker, packet.ssrc, packet.timestamp, payload)
-        if not silence:
-            self.last_speech_at = time.monotonic()
 
     def _is_speaker(self, ssrc: int) -> bool:
         """Whether Discord named a user for this SSRC. A camera's video has one of its own, unnamed."""
@@ -1034,9 +1034,10 @@ class SessionManager:
         await self._rejoin(guild, session)
 
     async def _check_quiet(self, guild: discord.Guild, session: ActiveSession, now: float) -> None:
-        """Rejoin and post, once, when unmuted players are in voice but no speech was recorded for a while.
+        """Rejoin and post, once, when unmuted players are in voice but nobody was heard for a while.
 
-        This catches what the sink can't see: no packets arriving at all.
+        This catches what the sink can't see: no packets arriving at all. It looks at the whole table,
+        because one silent player can't be told from one who just isn't talking.
         """
         if session.sink.last_speech_at > session.quiet_since:
             session.quiet_since = session.sink.last_speech_at
@@ -1061,10 +1062,10 @@ class SessionManager:
         session.quiet_warned = True
         minutes = QUIET_SECONDS // 60
         log.warning(
-            "Session %s: no speech recorded for %s minutes with players in voice; reconnecting", session.session_id, minutes
+            "Session %s: no speech heard for %s minutes with players in voice; reconnecting", session.session_id, minutes
         )
         await self._channel_notifier(session.text_channel_id)(
-            f"**No voice recorded for {minutes} minutes**, so I'm reconnecting. If it's just a quiet moment or a "
+            f"**I haven't heard anyone for {minutes} minutes**, so I'm reconnecting. If it's just a quiet moment or a "
             "break, ignore this. If people have been talking, that part wasn't saved. I'll post here when I hear "
             "someone again; if you're talking and I don't, run `/session end` and then `/session start`."
         )

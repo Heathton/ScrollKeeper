@@ -506,7 +506,7 @@ class SessionCaptureTests(unittest.IsolatedAsyncioTestCase):
             await check(guild, session, start + QUIET_SECONDS + later)
         self.assertEqual(len(self.notices), 1)
         self.assertEqual(self.notices[0][0], session.text_channel_id)
-        self.assertIn("No voice recorded for 5 minutes", self.notices[0][1])
+        self.assertIn("I haven't heard anyone for 5 minutes", self.notices[0][1])
         self.assertEqual(channel.connects, 1)
         self.assertIs(session.voice_client.sink, sink)
 
@@ -517,6 +517,21 @@ class SessionCaptureTests(unittest.IsolatedAsyncioTestCase):
         await check(guild, session, sink.last_speech_at + QUIET_SECONDS)
         self.assertEqual(len(self.notices), 3)
         self.assertEqual(channel.connects, 2)
+
+    async def test_anyone_talking_means_the_table_is_not_quiet(self) -> None:
+        """A long scene by one player, or by a game master who isn't recorded."""
+        guild, channel, session = self.make_recording()
+        channel.members = [member(10), member(20), member(30)]
+        now = 1000.0
+        self.manager.post_threadsafe = lambda *_args: None  # "hasn't run /character"
+        with patch("scrollkeeper.session_manager.time.monotonic", side_effect=lambda: now):
+            for speaker in (10, 30):
+                user = types.SimpleNamespace(id=speaker, display_name="someone", bot=False)
+                for _ in range(10):  # says something every 4 minutes
+                    session.sink.write(user, self.voice())
+                    now += QUIET_SECONDS - 60
+                    await self.manager._check_quiet(guild, session, now)
+        self.assertEqual((self.notices, channel.connects), ([], 0))
 
     async def test_listening_to_a_recap_is_not_a_quiet_table(self) -> None:
         guild, channel, session = self.make_recording()
@@ -627,7 +642,7 @@ class SessionCaptureTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(artifacts.audio_warning, "")
 
     async def test_a_session_with_enough_speech_is_not_flagged(self) -> None:
-        self.llm.words_by_user = {10: [("Onward.", 0.0, 61.0)]}
+        self.llm.words_by_user = {10: [("Onward.", 0.0, 31.0)]}
         session_id, started = self.recorded_session(status="processing")
         for track in self.storage.get_session_tracks(session_id):
             self.storage.close_track(track["id"], started + timedelta(minutes=10))
