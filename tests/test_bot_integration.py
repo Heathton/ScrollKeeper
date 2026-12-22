@@ -14,7 +14,7 @@ DISCORD_IMPORT_ERROR: str | None = None
 try:
     import discord
 
-    from scrollkeeper.bot import build_bot
+    from scrollkeeper.bot import build_bot, session_complete_post
 except ModuleNotFoundError as exc:
     build_bot = None
     DISCORD_IMPORT_ERROR = str(exc)
@@ -614,6 +614,13 @@ class NarratedRecapTests(unittest.IsolatedAsyncioTestCase):
         self.bot.get_channel = lambda _cid: channel
         await self.manager.completion_handler(1, 2, artifacts, None)
         return channel
+
+    async def test_completion_post_opens_with_the_audio_warning(self) -> None:
+        channel = await self._post(self._artifacts(audio_warning="**Very little speech was recorded:** 5 s."))
+        self.assertLess(channel.messages[0].index("Very little speech"), channel.messages[0].index("The gate fell."))
+        _, _, notes = session_complete_post(self._artifacts(audio_warning="**Very little speech was recorded:** 5 s."))
+        self.assertLess(notes.index("Very little speech"), notes.index("## Session Notes"))
+        self.assertNotIn("Very little speech", (await self._post(self._artifacts())).messages[0])
 
     async def test_completion_post_attaches_the_narrated_recap(self) -> None:
         audio = self.dir / "recap.ogg"
