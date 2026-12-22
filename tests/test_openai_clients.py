@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import asyncio
 import email.parser
 import email.policy
-import json
 import os
 import tempfile
 import unittest

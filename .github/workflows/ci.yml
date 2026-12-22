@@ -1,0 +1,79 @@
+name: CI
+
+# Checks every pull request, and main after each merge. Publishing is in images.yml.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11" # the bot image's version (Dockerfile)
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: pip install .
+      - name: Run the tests
+        shell: bash # adds pipefail, so tee doesn't hide a failure
+        env:
+          PYTHONPATH: src
+          PYTHONWARNINGS: ignore::DeprecationWarning
+        run: python -m unittest discover -s tests 2>&1 | tee tests.log
+      - name: Fail if tests were skipped
+        # Tests skip themselves when discord.py or ffmpeg is missing. Both are installed here.
+        run: |
+          if grep -E "^(OK|FAILED) .*skipped=" tests.log; then
+            echo "::error::Some tests were skipped, so they checked nothing."
+            exit 1
+          fi
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install ruff==0.17.8
+      - run: ruff check --output-format github .
+
+  images:
+    name: Build ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: scrollkeeper
+            context: .
+            file: Dockerfile
+          - image: scrollkeeper-stt
+            context: docker/stt
+            file: docker/stt/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          push: false
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,scope=${{ matrix.image }},mode=max

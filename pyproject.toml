@@ -32,3 +32,7 @@ package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.ruff.lint]
+# Real mistakes only (syntax errors, undefined names, unused imports and variables), not style.
+select = ["E9", "F"]
