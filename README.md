@@ -295,6 +295,23 @@ Service settings (environment variables of the STT container, not the bot):
 
 Pushing a `v*` tag runs `.github/workflows/images.yml`, which publishes `ghcr.io/<owner>/scrollkeeper` (the bot) and `ghcr.io/<owner>/scrollkeeper-stt` (speech-to-text) tagged with the version. Pin these tags in deployments; there is no `latest`.
 
+### Locked Python packages
+
+Both images install exactly the versions in a lock file, checked by hash, so rebuilding a release can't pick up newer packages: `requirements.lock` for the bot and `docker/stt/requirements.lock` for speech-to-text. CI runs the tests on the bot's locked versions. The base images (`python:3.11-slim`, `python:3.12-slim`) and Debian packages such as ffmpeg are not locked, so a rebuild still gets their security fixes.
+
+`pyproject.toml` and `docker/stt/requirements.txt` stay the place to add a package or change its allowed versions. Refresh the lock afterwards, or the image build fails. With [uv](https://docs.astral.sh/uv/) installed, from the repository root:
+
+```bash
+uv pip compile pyproject.toml --group image --no-emit-package discord-ext-voice-recv \
+  --python-version 3.11 --python-platform linux --generate-hashes -o requirements.lock
+uv pip compile docker/stt/requirements.txt \
+  --python-version 3.12 --python-platform linux --generate-hashes -o docker/stt/requirements.lock
+```
+
+This keeps every version that still fits. Add `--upgrade` to move everything to the newest allowed versions, or `--upgrade-package <name>` for one package. Commit the result in its own PR, and run a short test session before releasing an upgrade of the bot's packages.
+
+`discord-ext-voice-recv` is not in the lock because pip can't check a git download by hash. Its commit in `pyproject.toml` fixes the version instead.
+
 ## Recording
 
 - **One track per speaker.** Each recorded player gets one Ogg Opus file per session (`audio/<discord-user-id>.ogg`). Discord's Opus packets are written as they arrive, without re-encoding. That is about 30 MB per speaker-hour, and any player (VLC, ffmpeg, Audacity) can open it.

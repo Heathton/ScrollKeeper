@@ -56,6 +56,7 @@ This repository is **public**. Never commit or post (in code, docs, issues, or P
 - **Never block the event loop.** File I/O, SQLite, audio decoding, and HTTP calls run in `asyncio.to_thread` or a worker thread. A stalled loop drops the Discord voice connection.
 - **Configuration** comes from environment variables prefixed `SCROLLKEEPER_` (read in `config.py`). When you add or rename a setting, update `.env.example` and the README in the same change.
 - **Data compatibility:** existing users have recorded sessions and notes. Version SQLite schema changes (`PRAGMA user_version`) with a forward migration, and keep old session audio reprocessable (or convert it in the migration).
+- **Dependencies are locked.** After changing `pyproject.toml`'s dependencies or `docker/stt/requirements.txt`, refresh the lock files (README, "Locked Python packages"), or CI fails. Upgrade versions in their own PR.
 - `discord-ext-voice-recv` (voice receive) is the most fragile dependency. Pin it to a commit, and change it deliberately in its own PR.
 
 ## Testing
