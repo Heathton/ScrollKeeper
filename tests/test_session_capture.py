@@ -19,8 +19,9 @@ from test_llm_summary import fake_settings
 DISCORD_IMPORT_ERROR: str | None = None
 try:
     from scrollkeeper.session_manager import (
-        DAVE_WARNING_PACKETS,
         MAX_PROCESSING_ATTEMPTS,
+        QUIET_WARNING_SECONDS,
+        UNREADABLE_WARNING_PACKETS,
         SessionAudioSink,
         SessionManager,
         is_dave_encrypted,
@@ -59,6 +60,59 @@ def fake_decode(source: Path, destination: Path) -> None:
 
 # An Opus frame as DAVE encrypts it: ciphertext, 8-byte tag, 1-byte nonce, supplement size, 0xFAFA.
 DAVE_FRAME = b"\x8a" * 40 + b"\x11" * 8 + b"\x05" + bytes([12]) + b"\xfa\xfa"
+
+
+# What a client sends when its speaker stops: never encrypted, so it arrives even when no speech does.
+SILENCE = b"\xf8\xff\xfe"
+
+
+class FakeVoiceClient:
+    def __init__(self, guild, connected: bool = True) -> None:
+        self.guild = guild
+        self.connected = connected
+        self.sink = None
+        self.disconnects: list[bool] = []
+
+    def is_connected(self) -> bool:
+        return self.connected
+
+    def is_listening(self) -> bool:
+        return self.sink is not None
+
+    def listen(self, sink) -> None:
+        self.sink = sink
+
+    def stop_listening(self) -> None:
+        self.sink = None
+
+    async def disconnect(self, force: bool = False) -> None:
+        await asyncio.sleep(0)
+        self.disconnects.append(force)
+        self.connected = False
+        self.guild.voice_client = None
+
+
+class FakeVoiceChannel:
+    id = 2
+    name = "Table"
+
+    def __init__(self, guild) -> None:
+        self.guild = guild
+        self.members: list = []
+        self.error: Exception | None = None
+
+    async def connect(self, cls=None) -> FakeVoiceClient:
+        await asyncio.sleep(0)
+        if self.guild.voice_client is not None:
+            raise RuntimeError("Already connected to a voice channel.")  # as discord.py does
+        if self.error is not None:
+            raise self.error
+        self.guild.voice_client = FakeVoiceClient(self.guild)
+        return self.guild.voice_client
+
+
+def member(user_id: int, muted: bool = False, bot: bool = False):
+    return types.SimpleNamespace(id=user_id, bot=bot, voice=types.SimpleNamespace(self_mute=muted, mute=False))
 
 
 def write_track(path: Path, seconds: float = 1.0) -> None:
@@ -172,12 +226,159 @@ class SessionCaptureTests(unittest.IsolatedAsyncioTestCase):
         self.manager.post_threadsafe = lambda _channel, message: posted.append(message)
         player = types.SimpleNamespace(id=10, display_name="mira#1", bot=False)
         with self.assertLogs("scrollkeeper.session_manager", "ERROR"):
-            for index in range(DAVE_WARNING_PACKETS * 3):
+            for index in range(UNREADABLE_WARNING_PACKETS * 3):
                 sink.write(player, self.voice(index * FRAME_SAMPLES, payload=DAVE_FRAME))
         sink.write(player, self.voice(payload=VOICE))
         self.assertEqual([args[3] for args in submitted], [VOICE])
         self.assertEqual(len(posted), 1)
         self.assertIn("Recording is broken", posted[0])
+
+    def test_sink_warns_when_voice_recv_cannot_decrypt(self) -> None:
+        """voice_recv reports a packet it failed to decrypt with no user; silence frames still get through."""
+        sink, submitted = self.make_sink()
+        posted: list[str] = []
+        self.manager.post_threadsafe = lambda _channel, message: posted.append(message)
+        player = types.SimpleNamespace(id=10, display_name="mira#1", bot=False)
+        sink.last_speech_at = 0.0
+        with self.assertLogs("scrollkeeper.session_manager", "ERROR") as logs:
+            for index in range(UNREADABLE_WARNING_PACKETS * 2):
+                sink.write(None, self.voice(index * FRAME_SAMPLES, payload=DAVE_FRAME))
+                if index % 50 == 0:
+                    sink.write(player, self.voice(index * FRAME_SAMPLES, payload=SILENCE))
+        self.assertEqual(len(logs.output), 1)
+        self.assertEqual(len(posted), 1)
+        self.assertIn("Recording is broken", posted[0])
+        self.assertEqual({args[3] for args in submitted}, {SILENCE})
+        self.assertEqual(sink.last_speech_at, 0.0, "silence frames are not recorded speech")
+
+    def test_short_decrypt_gaps_do_not_warn(self) -> None:
+        sink, submitted = self.make_sink()
+        posted: list[str] = []
+        self.manager.post_threadsafe = lambda _channel, message: posted.append(message)
+        player = types.SimpleNamespace(id=10, display_name="mira#1", bot=False)
+        for _ in range(5):  # keys change as people join and leave
+            for _ in range(UNREADABLE_WARNING_PACKETS - 1):
+                sink.write(None, self.voice(payload=DAVE_FRAME))
+            sink.write(player, self.voice())
+        self.assertEqual(posted, [])
+        self.assertEqual(len(submitted), 5)
+
+    def test_one_unreadable_speaker_warns_while_others_record(self) -> None:
+        sink, _ = self.make_sink()
+        posted: list[str] = []
+        self.manager.post_threadsafe = lambda _channel, message: posted.append(message)
+        player = types.SimpleNamespace(id=10, display_name="mira#1", bot=False)
+        with self.assertLogs("scrollkeeper.session_manager", "ERROR"):
+            for _ in range(UNREADABLE_WARNING_PACKETS):
+                sink.write(None, self.voice(payload=DAVE_FRAME, ssrc=6))
+                sink.write(player, self.voice(ssrc=5))
+        self.assertEqual(len(posted), 1)
+
+    def test_pinned_voice_recv_reports_a_failed_decrypt_with_no_user(self) -> None:
+        """The library behaviour the warning relies on; if an upgrade changes it, revisit the sink."""
+        from discord.ext.voice_recv.opus import PacketDecoder
+        from discord.ext.voice_recv.rtp import OPUS_SILENCE
+
+        def fail(*_args):
+            raise ValueError("no valid cryptor")
+
+        dave = types.SimpleNamespace(ready=True, decrypt=fail, set_passthrough_mode=lambda *_args: None)
+        player = types.SimpleNamespace(id=10)
+        client = types.SimpleNamespace(
+            _connection=types.SimpleNamespace(dave_session=dave),
+            guild=types.SimpleNamespace(get_member=lambda _id: player),
+            _get_id_from_ssrc=lambda _ssrc: 10,
+        )
+        sink, _ = self.make_sink()
+        sink._voice_client = client
+        decoder = PacketDecoder(types.SimpleNamespace(sink=sink), 5)
+        for payload, user in ((DAVE_FRAME, None), (OPUS_SILENCE, player)):
+            packet = types.SimpleNamespace(
+                ssrc=5, sequence=1, timestamp=0, decrypted_data=payload, is_silence=lambda payload=payload: payload == OPUS_SILENCE
+            )
+            data = decoder._process_packet(packet)
+            self.assertIs(data.source, user)
+            self.assertEqual(data.opus, payload)
+        self.assertEqual(SILENCE, OPUS_SILENCE)
+
+    def make_guild(self) -> tuple[types.SimpleNamespace, FakeVoiceChannel]:
+        guild = types.SimpleNamespace(id=1, voice_client=None)
+        channel = FakeVoiceChannel(guild)
+        guild.get_channel = lambda _id: channel
+        return guild, channel
+
+    async def test_start_session_replaces_any_existing_voice_connection(self) -> None:
+        for connected in (True, False):  # reused after a recap, and half dead after a gateway drop
+            with self.subTest(connected=connected):
+                guild, channel = self.make_guild()
+                old = guild.voice_client = FakeVoiceClient(guild, connected)
+                session = await self.manager.start_session(guild, channel, types.SimpleNamespace(id=3), None)
+                self.assertEqual(old.disconnects, [True])
+                self.assertIsNot(session.voice_client, old)
+                self.assertIs(guild.voice_client, session.voice_client)
+                self.assertIs(session.voice_client.sink, session.sink)
+                self.assertTrue(self.manager.is_recording(1))
+                await self.manager._stop_recording_session(session)
+                self.manager.active_sessions.clear()
+
+    async def test_a_second_start_while_connecting_is_refused(self) -> None:
+        guild, channel = self.make_guild()
+        first = asyncio.create_task(self.manager.start_session(guild, channel, types.SimpleNamespace(id=3), None))
+        await asyncio.sleep(0)
+        self.assertTrue(self.manager.is_recording(1))
+        with self.assertRaisesRegex(RuntimeError, "already starting"):
+            await self.manager.start_session(guild, channel, types.SimpleNamespace(id=3), None)
+        session = await first
+        self.assertEqual(session.voice_client.disconnects, [])
+        await self.manager._stop_recording_session(session)
+
+    async def test_a_failed_connection_is_reported_and_can_be_retried(self) -> None:
+        guild, channel = self.make_guild()
+        channel.error = asyncio.TimeoutError()
+        with self.assertLogs("scrollkeeper.session_manager", "ERROR"):
+            with self.assertRaisesRegex(RuntimeError, r"Could not start recording in \*\*Table\*\*: TimeoutError"):
+                await self.manager.start_session(guild, channel, types.SimpleNamespace(id=3), None)
+        self.assertFalse(self.manager.is_recording(1))
+        channel.error = None
+        session = await self.manager.start_session(guild, channel, types.SimpleNamespace(id=3), None)
+        await self.manager._stop_recording_session(session)
+
+    async def test_warns_once_when_no_speech_is_recorded(self) -> None:
+        guild, channel = self.make_guild()
+        sink, _ = self.make_sink()
+        session = sink.session
+        session.sink = sink
+        sink.last_speech_at = 1000.0
+        check = self.manager._warn_if_quiet
+
+        channel.members = [member(99, bot=True), member(10, muted=True)]
+        await check(guild, session, 1000.0 + QUIET_WARNING_SECONDS * 3)
+        self.assertEqual(self.notices, [], "nobody unmuted to record")
+
+        start = 1000.0 + QUIET_WARNING_SECONDS * 3
+        channel.members.append(member(20))
+        await check(guild, session, start + QUIET_WARNING_SECONDS - 1)
+        self.assertEqual(self.notices, [])
+        for later in (0, 5, QUIET_WARNING_SECONDS * 2):
+            await check(guild, session, start + QUIET_WARNING_SECONDS + later)
+        self.assertEqual(len(self.notices), 1)
+        self.assertEqual(self.notices[0][0], session.text_channel_id)
+        self.assertIn("No voice recorded for 5 minutes", self.notices[0][1])
+
+        # Speech arrives, then stops again: that is a new silence.
+        sink.last_speech_at = start + QUIET_WARNING_SECONDS * 4
+        await check(guild, session, sink.last_speech_at + 1)
+        await check(guild, session, sink.last_speech_at + QUIET_WARNING_SECONDS)
+        self.assertEqual(len(self.notices), 2)
+
+    async def test_unregistered_players_do_not_trigger_the_quiet_warning(self) -> None:
+        guild, channel = self.make_guild()
+        sink, _ = self.make_sink()
+        sink.session.sink = sink
+        sink.last_speech_at = 1000.0
+        channel.members = [member(30)]
+        await self.manager._warn_if_quiet(guild, sink.session, 1000.0 + QUIET_WARNING_SECONDS * 2)
+        self.assertEqual(self.notices, [])
 
     # --- processing ---------------------------------------------------------------------
 
@@ -238,6 +439,17 @@ class SessionCaptureTests(unittest.IsolatedAsyncioTestCase):
         await self.manager.reprocess_llm_only(1, session_id)
         await self.drain_queue()
         self.assertEqual(self.storage.get_session(session_id)["status"], "completed")
+
+    async def test_short_recording_with_no_words_fails_before_the_summary(self) -> None:
+        session_id, _ = self.recorded_session(status="processing")
+        self.llm.words_by_user = {}
+        self.storage.queue_session(session_id)
+        self.manager._ensure_worker(1)
+        await self.drain_queue()
+        self.assertEqual(self.storage.get_session(session_id)["status"], "failed")
+        self.assertIn("only 0 word(s)", self.completions[0][3])
+        self.assertFalse(hasattr(self.llm, "summary_input"))
+        self.assertEqual(self.llm.extract_calls, [])
 
     async def test_no_tracks_explains_the_opt_in(self) -> None:
         session_id = self.storage.create_session(1, 2, 3, None)

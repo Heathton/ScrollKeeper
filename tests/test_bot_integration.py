@@ -690,6 +690,33 @@ class NarratedRecapTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.05)
         self.assertFalse(client.disconnected, "recording carries on")
 
+    async def test_play_recap_replaces_a_half_dead_connection(self) -> None:
+        stale = FakeVoiceClient(self.table)
+        stale.disconnected = True  # is_connected() is False, but discord.py still has the client
+        stale.forced = None
+
+        async def disconnect(force: bool = False) -> None:
+            stale.forced = force
+            ctx.guild.voice_client = None
+
+        stale.disconnect = disconnect
+        ctx = self._ctx(FakeMember(self.table), voice_client=stale)
+        await self.bot.get_command("play-recap").callback(ctx)
+        self.assertEqual(stale.forced, True)
+        self.assertEqual(self.table.connects, 1)
+        self.assertEqual(self.table.client.playing.path, "/data/sessions/3/recap.ogg")
+
+    async def test_a_cut_off_recap_does_not_disconnect_the_client_that_replaced_it(self) -> None:
+        ctx = self._ctx(FakeMember(self.table))
+        await self.bot.get_command("play-recap").callback(ctx)
+        old = self.table.client
+        replacement = ctx.guild.voice_client = FakeVoiceClient(self.table)
+        old.playing = None
+        old.after(None)
+        await asyncio.sleep(0.05)
+        self.assertFalse(old.disconnected)  # discord.py's disconnect would remove the replacement
+        self.assertFalse(replacement.disconnected)
+
     async def test_stop_ends_playback(self) -> None:
         client = FakeVoiceClient(self.table)
         client.playing = FakeOpusAudio("x")

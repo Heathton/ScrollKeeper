@@ -6,6 +6,7 @@ import logging
 import shutil
 import sqlite3
 import tempfile
+import time
 import zlib
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -36,8 +37,14 @@ RETENTION_CHECK_SECONDS = 6 * 3600
 # this long) means the audio is broken; real sessions give far more, even counting quiet players.
 MIN_WORDS_PER_AUDIO_MINUTE = 1.0
 MIN_CHECKED_AUDIO_SECONDS = 10 * 60
-# Tell the channel once this many still-encrypted packets were dropped (one speaker-second).
-DAVE_WARNING_PACKETS = 50
+# Tell the channel once this many packets in a row from one speaker could not be decrypted (five
+# seconds of speech). Shorter runs are normal while encryption keys change as people join or leave.
+UNREADABLE_WARNING_PACKETS = 250
+# Tell the channel when unmuted players are in voice but nothing was recorded for this long.
+QUIET_WARNING_SECONDS = 5 * 60
+# Clients send this frame when a speaker stops. It is never encrypted, so it arrives intact even
+# when no speech does, and must not count as recorded audio.
+_OPUS_SILENCE = b"\xf8\xff\xfe"
 # DAVE (Discord's end-to-end voice encryption) ends each encrypted frame with a supplemental
 # block: 8-byte tag, ULEB128 nonce, unencrypted ranges, its own size byte, then 0xFAFA.
 _DAVE_MAGIC = b"\xfa\xfa"
@@ -75,6 +82,8 @@ class ActiveSession:
     reconnect_task: asyncio.Task | None = None
     interrupted_at: datetime | None = None
     closed: bool = False
+    quiet_since: float = 0.0  # time.monotonic() of the last recorded speech, or of an empty table.
+    quiet_warned: bool = False
 
 
 @dataclass(slots=True)
@@ -83,6 +92,18 @@ class SessionStatus:
     session_number: int | None = None
     message: str = ""
     updated_at: datetime = field(default_factory=datetime.utcnow)
+
+
+async def connect_fresh(guild: discord.Guild, voice_channel: discord.VoiceChannel) -> voice_recv.VoiceRecvClient:
+    """Join `voice_channel` on a new connection, dropping any the bot already has in this server.
+
+    A client can outlive its connection: `is_connected()` is False, yet discord.py refuses to connect
+    again while it exists. One that did reconnect may no longer be able to decrypt voice (#54).
+    """
+    existing = guild.voice_client
+    if existing is not None:
+        await existing.disconnect(force=True)
+    return await voice_channel.connect(cls=voice_recv.VoiceRecvClient)
 
 
 class SessionAudioSink(voice_recv.AudioSink):
@@ -97,7 +118,10 @@ class SessionAudioSink(voice_recv.AudioSink):
         self.manager = manager
         self.session = session
         self.speakers: dict[int, Speaker | None] = {}
-        self.encrypted_packets = 0
+        self.last_speech_at = time.monotonic()
+        # Packets in a row that could not be decrypted, by SSRC (one per speaker and connection).
+        self._unreadable: dict[int, int] = {}
+        self._unreadable_warned = False
 
     def wants_opus(self) -> bool:
         return True
@@ -106,32 +130,46 @@ class SessionAudioSink(voice_recv.AudioSink):
         packet = getattr(data, "packet", None)
         payload = getattr(data, "opus", None)
         # Lost packets arrive as empty fake packets; their time becomes silence on the track.
-        if user is None or packet is None or not payload:
+        if packet is None or not payload:
             return
         payload = bytes(payload)
-        if is_dave_encrypted(payload):
-            # Undecodable on disk: drop it, and warn while the table can still do something about it.
-            self._encrypted_packet()
+        silence = payload == _OPUS_SILENCE
+        # voice_recv reports a packet it failed to decrypt with no user, and passes one through
+        # as it is when it has no decryption session. Either is undecodable on disk: drop it, and
+        # warn while the table can still do something about it.
+        if not silence and (user is None or is_dave_encrypted(payload)):
+            self._unreadable_packet(packet.ssrc, user)
             return
+        if user is None:
+            return
+        if not silence:
+            self._unreadable.pop(packet.ssrc, None)
         speaker = self._speaker(user)
         recorder = self.session.recorder
         if speaker is None or recorder is None:
             return
         recorder.submit(speaker, packet.ssrc, packet.timestamp, payload)
+        if not silence:
+            self.last_speech_at = time.monotonic()
 
-    def _encrypted_packet(self) -> None:
-        self.encrypted_packets += 1
-        if self.encrypted_packets != DAVE_WARNING_PACKETS:
+    def _unreadable_packet(self, ssrc: int, user: discord.User | discord.Member | None) -> None:
+        count = self._unreadable[ssrc] = self._unreadable.get(ssrc, 0) + 1
+        if self._unreadable_warned or count < UNREADABLE_WARNING_PACKETS:
             return
+        self._unreadable_warned = True
         log.error(
-            "Session %s: voice packets are arriving still DAVE-encrypted and are not being recorded; "
-            "check the discord.py / davey versions",
+            "Session %s: %s voice packets in a row from ssrc %s could not be decrypted and were not recorded (%s). "
+            "The voice connection's encryption state is stale, or the discord.py / davey versions don't match",
             self.session.session_id,
+            count,
+            ssrc,
+            "voice_recv failed to decrypt them or doesn't know the speaker" if user is None else "still DAVE-encrypted",
         )
         self.manager.post_threadsafe(
             self.session.text_channel_id,
-            "**Recording is broken:** voice audio is arriving still encrypted, so it can't be saved. "
-            "This is a bot problem (its voice libraries), not something players can fix. Tell the bot's operator.",
+            "**Recording is broken:** voice audio is arriving that I can't decrypt, so some or all of it isn't being "
+            "saved. Run `!end-session` and then `!start-session` to reconnect me. If this message comes back, "
+            "it's a bot problem that players can't fix: tell the bot's operator.",
         )
 
     def _speaker(self, user: discord.User | discord.Member) -> Speaker | None:
@@ -176,6 +214,7 @@ class SessionManager:
         self.spool_dir = spool_dir
         self.audio_retention_days = audio_retention_days
         self.active_sessions: dict[int, ActiveSession] = {}
+        self._starting: set[int] = set()  # Guilds whose `!start-session` is still connecting.
         self.processing_tasks: dict[int, asyncio.Task] = {}
         self.statuses: dict[int, SessionStatus] = {}
         self._completion_handler: CompletionHandler | None = None
@@ -294,8 +333,23 @@ class SessionManager:
         existing = self.active_sessions.get(guild.id)
         if existing and not existing.closed:
             raise RuntimeError("A session is already active in this server.")
+        if guild.id in self._starting:
+            raise RuntimeError("A session is already starting in this server.")
         self._loop = asyncio.get_running_loop()
+        # A second start would drop the connection the first one is making.
+        self._starting.add(guild.id)
+        try:
+            return await self._start_session(guild, voice_channel, text_channel, title)
+        finally:
+            self._starting.discard(guild.id)
 
+    async def _start_session(
+        self,
+        guild: discord.Guild,
+        voice_channel: discord.VoiceChannel,
+        text_channel: discord.TextChannel,
+        title: str | None,
+    ) -> ActiveSession:
         campaign = await asyncio.to_thread(self.storage.active_campaign, guild.id)
         session_id = await asyncio.to_thread(
             self.storage.create_session,
@@ -313,13 +367,15 @@ class SessionManager:
         await asyncio.to_thread(session.recorder.start)
 
         try:
-            voice_client = await self._connect_voice(voice_channel)
+            voice_client = await connect_fresh(guild, voice_channel)
             sink = SessionAudioSink(self, session)
             voice_client.listen(sink)
-        except Exception:
+        except Exception as exc:
+            log.exception("Session %s: could not start recording", session_id)
             await asyncio.to_thread(session.recorder.stop)
             await asyncio.to_thread(self.storage.set_session_status, session_id, "failed")
-            raise
+            reason = str(exc)[:300] or type(exc).__name__  # a timeout has no message
+            raise RuntimeError(f"Could not start recording in **{voice_channel.name}**: {reason}") from exc
         session.voice_client = voice_client
         session.sink = sink
         session.reconnect_task = asyncio.create_task(self._monitor_voice_connection(guild, session))
@@ -628,8 +684,9 @@ class SessionManager:
         return resolved, path
 
     def is_recording(self, guild_id: int) -> bool:
+        """Whether a session is recording, or connecting to start."""
         session = self.active_sessions.get(guild_id)
-        return session is not None and not session.closed
+        return guild_id in self._starting or (session is not None and not session.closed)
 
     @staticmethod
     def _write_output(path: Path, markdown: str) -> None:
@@ -696,7 +753,7 @@ class SessionManager:
         if transcribed == 0:
             raise RuntimeError("No speaker track could be decoded for transcription.")
         # Summarizing a near-empty transcript would write nonsense into the summary and the wiki.
-        if (
+        if words == 0 or (
             transcribed_seconds >= MIN_CHECKED_AUDIO_SECONDS
             and words < transcribed_seconds / 60 * MIN_WORDS_PER_AUDIO_MINUTE
         ):
@@ -862,6 +919,10 @@ class SessionManager:
     async def _monitor_voice_connection(self, guild: discord.Guild, session: ActiveSession) -> None:
         while not session.closed:
             await asyncio.sleep(5)
+            try:
+                await self._warn_if_quiet(guild, session, time.monotonic())
+            except Exception:
+                log.exception("Session %s: could not check for missing audio", session.session_id)
             voice_client = session.voice_client
             if voice_client and voice_client.is_connected() and voice_client.is_listening():
                 continue
@@ -885,6 +946,39 @@ class SessionManager:
                     session.voice_client.listen(session.sink)
             except Exception:
                 await asyncio.sleep(10)
+
+    async def _warn_if_quiet(self, guild: discord.Guild, session: ActiveSession, now: float) -> None:
+        """Post once when unmuted players are in voice but no speech was recorded for a while.
+
+        This catches what the sink can't see: no packets arriving at all.
+        """
+        if session.sink is None:
+            return
+        if session.sink.last_speech_at > session.quiet_since:
+            session.quiet_since = session.sink.last_speech_at
+            session.quiet_warned = False
+        channel = guild.get_channel(session.voice_channel_id)
+        unmuted = {
+            member.id
+            for member in getattr(channel, "members", [])
+            if not member.bot and member.voice and not (member.voice.self_mute or member.voice.mute)
+        }
+        if not unmuted:
+            session.quiet_since = now  # nobody to record; start counting when someone is back
+            return
+        if session.quiet_warned or now - session.quiet_since < QUIET_WARNING_SECONDS:
+            return
+        if not unmuted & await asyncio.to_thread(self.storage.registered_user_ids, session.campaign_id):
+            session.quiet_since = now
+            return
+        session.quiet_warned = True
+        minutes = QUIET_WARNING_SECONDS // 60
+        log.warning("Session %s: no speech recorded for %s minutes with players in voice", session.session_id, minutes)
+        await self._channel_notifier(session.text_channel_id)(
+            f"**No voice recorded for {minutes} minutes.** If people have been talking, the recording is broken: "
+            "run `!end-session` and then `!start-session` to reconnect me. If it's just a quiet moment or a break, "
+            "ignore this."
+        )
 
     # --- Audio retention -------------------------------------------------------------------
 

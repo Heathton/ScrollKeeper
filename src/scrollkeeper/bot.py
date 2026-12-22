@@ -15,7 +15,7 @@ from .journal import MAX_UPLOAD_BYTES, JournalImporter, parse_rules
 from .models import ENTITY_TYPES, Entity, SessionArtifacts
 from .embeddings import EMBEDDING_MODELS, LocalEmbedder
 from .search import SearchIndex
-from .session_manager import SessionManager
+from .session_manager import SessionManager, connect_fresh
 from .storage import Storage
 from .tts import Narrator
 from .wiki import CampaignWiki, format_change_line, format_change_report
@@ -314,7 +314,7 @@ def build_bot(settings: Settings) -> commands.Bot:
             return
         try:
             if not connected:
-                voice = await channel.connect(cls=voice_recv.VoiceRecvClient)
+                voice = await connect_fresh(ctx.guild, channel)
                 playback_only.add(ctx.guild.id)
             elif not in_channel:
                 await voice.move_to(channel)
@@ -331,18 +331,17 @@ def build_bot(settings: Settings) -> commands.Bot:
             # Runs on the player thread.
             if error:
                 log.error("Recap playback failed: %s", error)
-            asyncio.run_coroutine_threadsafe(_leave_after_playback(guild), loop)
+            asyncio.run_coroutine_threadsafe(_leave_after_playback(guild, voice), loop)
 
         voice.play(discord.FFmpegOpusAudio(str(path)), after=finished)
         await ctx.reply(f"Playing the narrated recap of session **#{resolved}** in **{channel.name}**. `!stop` ends it.")
 
-    async def _leave_after_playback(guild) -> None:
-        voice = guild.voice_client
-        if guild.id not in playback_only or sessions.is_recording(guild.id):
+    async def _leave_after_playback(guild, voice) -> None:
+        if guild.id not in playback_only or sessions.is_recording(guild.id) or guild.voice_client is None:
             playback_only.discard(guild.id)
             return
-        if voice is None:
-            playback_only.discard(guild.id)
+        # Disconnecting a replaced client would drop the server's current connection.
+        if guild.voice_client is not voice:
             return
         if voice.is_playing():  # a new recap started; its own callback decides
             return
@@ -372,17 +371,18 @@ def build_bot(settings: Settings) -> commands.Bot:
         if not isinstance(ctx.channel, discord.TextChannel):
             await ctx.reply("Use this from a server text channel.")
             return
+        voice_channel = ctx.author.voice.channel
         try:
             session = await sessions.start_session(
                 guild=ctx.guild,
-                voice_channel=ctx.author.voice.channel,
+                voice_channel=voice_channel,
                 text_channel=ctx.channel,
                 title=title,
             )
         except RuntimeError as exc:
             await ctx.reply(str(exc))
             return
-        voice_channel = ctx.author.voice.channel
+        playback_only.discard(ctx.guild.id)  # the connection is the session's now
         registered = await asyncio.to_thread(storage.registered_user_ids, session.campaign_id)
         campaign = await asyncio.to_thread(storage.get_campaign, session.campaign_id)
         unregistered = [
