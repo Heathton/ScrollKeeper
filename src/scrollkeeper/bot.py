@@ -11,6 +11,16 @@ from discord.ext import voice_recv
 from .config import Settings
 from .llm import LocalAIService
 from .health import Heartbeat
+from .help import (
+    CAMPAIGNS,
+    FACTS,
+    MAINTENANCE,
+    PLAYERS,
+    SESSIONS,
+    WIKI,
+    ScrollKeeperHelp,
+    reply_to_command_error,
+)
 from .journal import MAX_UPLOAD_BYTES, JournalImporter, parse_rules
 from .models import ENTITY_TYPES, Entity, SessionArtifacts
 from .embeddings import EMBEDDING_MODELS, LocalEmbedder
@@ -93,6 +103,8 @@ def build_bot(settings: Settings) -> commands.Bot:
     bot = ScrollKeeperBot(
         command_prefix=settings.command_prefix,
         intents=intents,
+        case_insensitive=True,  # phone keyboards capitalize the first letter
+        help_command=ScrollKeeperHelp(),
     )
     storage = Storage(settings.data_dir)
     bot.storage = storage
@@ -221,10 +233,20 @@ def build_bot(settings: Settings) -> commands.Bot:
         # Loads (first time: downloads) the embedding model and indexes anything new, in the background.
         search.start()
 
+    @bot.event
+    async def on_command_error(ctx: commands.Context, error: commands.CommandError) -> None:
+        await reply_to_command_error(ctx, error)
+
     async def _campaign_id(ctx: commands.Context) -> int:
         return (await sessions.active_campaign(ctx.guild.id)).id
 
-    @bot.command(name="switch-campaign")
+    @bot.command(
+        name="switch-campaign",
+        help="Switch campaign, or create a new one."
+        "\n\nSessions, characters, the wiki and questions all belong to the active campaign.",
+        usage="<name>",
+        extras={"topic": CAMPAIGNS, "example": "switch-campaign Curse of the Vale"},
+    )
     async def switch_campaign(ctx: commands.Context, *, campaign_name: str) -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
@@ -242,7 +264,11 @@ def build_bot(settings: Settings) -> commands.Bot:
         else:
             await ctx.reply(f"Active campaign is now **{campaign.name}**.")
 
-    @bot.command(name="current-campaign")
+    @bot.command(
+        name="current-campaign",
+        help="Show the active campaign.",
+        extras={"topic": CAMPAIGNS, "example": "current-campaign"},
+    )
     async def current_campaign(ctx: commands.Context) -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
@@ -250,7 +276,11 @@ def build_bot(settings: Settings) -> commands.Bot:
         campaign = await sessions.active_campaign(ctx.guild.id)
         await ctx.reply(f"Active campaign: **{campaign.name}**.")
 
-    @bot.command(name="list-campaigns")
+    @bot.command(
+        name="list-campaigns",
+        help="List this server's campaigns.",
+        extras={"topic": CAMPAIGNS, "example": "list-campaigns"},
+    )
     async def list_campaigns(ctx: commands.Context) -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
@@ -261,7 +291,13 @@ def build_bot(settings: Settings) -> commands.Bot:
         lines.extend(f"- **{c.name}** (active)" if c.is_active else f"- {c.name}" for c in campaigns)
         await _send_long(ctx, "\n".join(lines))
 
-    @bot.command(name="register-character")
+    @bot.command(
+        name="register-character",
+        help="Set your character's name, so you are recorded."
+        "\n\nOnly registered players are recorded. Register once per campaign; run it again to change the name.",
+        usage="<character name>",
+        extras={"topic": PLAYERS, "example": "register-character Mira Thornwood"},
+    )
     async def register_character(ctx: commands.Context, *, character_name: str) -> None:
         if ctx.guild is None or ctx.author is None:
             await ctx.reply("This command must be used in a server.")
@@ -272,7 +308,12 @@ def build_bot(settings: Settings) -> commands.Bot:
         await wiki.ensure_player_characters(campaign.id)
         await ctx.reply(f"Registered character name **{character_name.strip()}** in campaign **{campaign.name}**.")
 
-    @bot.command(name="join")
+    @bot.command(
+        name="join",
+        help="Bring the bot into your voice channel."
+        "\n\nYou don't need this before `start-session`, which joins by itself.",
+        extras={"topic": SESSIONS, "example": "join"},
+    )
     async def join(ctx: commands.Context) -> None:
         if ctx.guild is None or not isinstance(ctx.author, discord.Member):
             await ctx.reply("This command must be used in a server.")
@@ -292,7 +333,13 @@ def build_bot(settings: Settings) -> commands.Bot:
         await channel.connect(cls=voice_recv.VoiceRecvClient)
         await ctx.reply(f"Joined **{channel.name}**. Use `!start-session` when you are ready.")
 
-    @bot.command(name="play-recap")
+    @bot.command(
+        name="play-recap",
+        help="Play a session's narrated recap in your voice channel."
+        "\n\nWithout a number, it plays the latest one. Join a voice channel first.",
+        usage="[session number]",
+        extras={"topic": PLAYERS, "example": "play-recap 12"},
+    )
     async def play_recap(ctx: commands.Context, number: int | None = None) -> None:
         if ctx.guild is None or not isinstance(ctx.author, discord.Member):
             await ctx.reply("This command must be used in a server.")
@@ -348,7 +395,12 @@ def build_bot(settings: Settings) -> commands.Bot:
         playback_only.discard(guild.id)
         await voice.disconnect(force=False)
 
-    @bot.command(name="stop")
+    @bot.command(
+        name="stop",
+        help="Stop the recap that is playing."
+        "\n\nA recording carries on.",
+        extras={"topic": PLAYERS, "example": "stop"},
+    )
     async def stop_playback(ctx: commands.Context) -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
@@ -360,7 +412,12 @@ def build_bot(settings: Settings) -> commands.Bot:
         voice.stop()  # recording, if any, carries on
         await ctx.reply("Stopped the recap.")
 
-    @bot.command(name="leave")
+    @bot.command(
+        name="leave",
+        help="Send the bot out of voice."
+        "\n\nRefused while a session is recording; use `end-session` for that.",
+        extras={"topic": SESSIONS, "example": "leave"},
+    )
     async def leave(ctx: commands.Context) -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
@@ -378,7 +435,13 @@ def build_bot(settings: Settings) -> commands.Bot:
         await voice.disconnect(force=True)  # stops playback too
         await ctx.reply("Left the voice channel.")
 
-    @bot.command(name="start-session")
+    @bot.command(
+        name="start-session",
+        help="Start recording your voice channel."
+        "\n\nJoin the voice channel first. The bot names anyone there who is not being recorded.",
+        usage="[title]",
+        extras={"topic": SESSIONS, "example": "start-session The Sunken Crypt"},
+    )
     async def start_session(ctx: commands.Context, *, title: str | None = None) -> None:
         if ctx.guild is None or not isinstance(ctx.author, discord.Member):
             await ctx.reply("This command must be used in a server.")
@@ -418,7 +481,12 @@ def build_bot(settings: Settings) -> commands.Bot:
             notice.append(f"Not being recorded (no character registered): {', '.join(unregistered)}.")
         await ctx.reply("\n".join(notice))
 
-    @bot.command(name="end-session")
+    @bot.command(
+        name="end-session",
+        help="Stop recording and write the notes and recap."
+        "\n\nThe bot posts them here when they are ready.",
+        extras={"topic": SESSIONS, "example": "end-session"},
+    )
     async def end_session(ctx: commands.Context) -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
@@ -449,15 +517,32 @@ def build_bot(settings: Settings) -> commands.Bot:
             return
         await _send_long(ctx, answer)
 
-    @bot.command(name="campaign-question")
+    @bot.command(
+        name="campaign-question",
+        help="Ask about the campaign."
+        "\n\nAnswers come from the wiki and session summaries, and cite them.",
+        usage="<question>",
+        extras={"topic": PLAYERS, "example": "campaign-question Who runs the docks?"},
+    )
     async def campaign_question(ctx: commands.Context, *, question: str) -> None:
         await _answer(ctx, question, deep=False)
 
-    @bot.command(name="deep-question")
+    @bot.command(
+        name="deep-question",
+        help="Ask, and also search what was said word for word."
+        "\n\nSlower than `campaign-question`, but finds details that never made it into the notes.",
+        usage="<question>",
+        extras={"topic": PLAYERS, "example": "deep-question What did the innkeeper say about the key?"},
+    )
     async def deep_question(ctx: commands.Context, *, question: str) -> None:
         await _answer(ctx, question, deep=True)
 
-    @bot.command(name="reindex")
+    @bot.command(
+        name="reindex",
+        help="Rebuild the search index."
+        "\n\nRarely needed: the index updates itself. Needs the Manage Server permission.",
+        extras={"topic": MAINTENANCE, "example": "reindex"},
+    )
     async def reindex(ctx: commands.Context) -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
@@ -523,7 +608,12 @@ def build_bot(settings: Settings) -> commands.Bot:
             return None
         return fact
 
-    @bot.command(name="entities")
+    @bot.command(
+        name="entities",
+        help="List what the wiki knows about." + "\n\nTypes: " + ", ".join(ENTITY_TYPES) + ".",
+        usage="[type]",
+        extras={"topic": WIKI, "example": "entities Location"},
+    )
     async def list_entities(ctx: commands.Context, entity_type: str | None = None) -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
@@ -552,7 +642,12 @@ def build_bot(settings: Settings) -> commands.Bot:
             lines.append(line)
         await _send_long(ctx, "\n".join(lines))
 
-    @bot.command(name="entity")
+    @bot.command(
+        name="entity",
+        help="Read a wiki page.",
+        usage="<name or #id>",
+        extras={"topic": WIKI, "example": "entity Varric"},
+    )
     async def show_entity(ctx: commands.Context, *, ref: str) -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
@@ -562,7 +657,13 @@ def build_bot(settings: Settings) -> commands.Bot:
             return
         await _send_long(ctx, await wiki.render_entity(entity.campaign_id, entity))
 
-    @bot.command(name="merge-entity")
+    @bot.command(
+        name="merge-entity",
+        help="Merge a duplicate into another page."
+        "\n\nThe duplicate's facts move over and its name becomes an alias. Put names with spaces in quotes.",
+        usage="<from> <into>",
+        extras={"topic": WIKI, "example": 'merge-entity "Lord Varric" Varric'},
+    )
     async def merge_entity(ctx: commands.Context, source_ref: str, target_ref: str) -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
@@ -579,7 +680,13 @@ def build_bot(settings: Settings) -> commands.Bot:
             return
         await ctx.send(f"Merged. **{source.canonical_name}** is now an alias of **{target.canonical_name}** (#{target.id}).")
 
-    @bot.command(name="rename-entity")
+    @bot.command(
+        name="rename-entity",
+        help="Rename a page."
+        "\n\nThe old name stays as an alias. Put a current name with spaces in quotes.",
+        usage="<name or #id> <new name>",
+        extras={"topic": WIKI, "example": "rename-entity Varrick Varric"},
+    )
     async def rename_entity(ctx: commands.Context, ref: str, *, new_name: str) -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
@@ -591,7 +698,13 @@ def build_bot(settings: Settings) -> commands.Bot:
             return
         await ctx.reply(f"Renamed #{entity.id} to **{new_name.strip()}** (old name kept as an alias).")
 
-    @bot.command(name="add-alias")
+    @bot.command(
+        name="add-alias",
+        help="Add another name for a page."
+        "\n\nAlso useful for names that transcription often gets wrong. Put a name with spaces in quotes; the alias needs none.",
+        usage="<name or #id> <alias>",
+        extras={"topic": WIKI, "example": "add-alias Varric The Dockmaster"},
+    )
     async def add_alias(ctx: commands.Context, ref: str, *, alias: str) -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
@@ -605,7 +718,13 @@ def build_bot(settings: Settings) -> commands.Bot:
         if await _wiki_update(ctx, wiki.add_alias(entity.campaign_id, entity, alias.strip(), on_wait=ctx.send)):
             await ctx.reply(f"Added alias **{alias.strip()}** to #{entity.id} {entity.canonical_name}.")
 
-    @bot.command(name="pronounce")
+    @bot.command(
+        name="pronounce",
+        help="Set how the narrated recap says a name."
+        "\n\nPut the stressed syllable in capitals. Without a respelling, it clears the one that is set.",
+        usage="<name or #id> [respelling]",
+        extras={"topic": WIKI, "example": "pronounce Pippi pep-EE"},
+    )
     async def pronounce(ctx: commands.Context, ref: str, *, respelling: str = "") -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
@@ -625,7 +744,13 @@ def build_bot(settings: Settings) -> commands.Bot:
         else:
             await ctx.reply(f"Cleared the pronunciation of #{entity.id} {entity.canonical_name}.")
 
-    @bot.command(name="pin-fact")
+    @bot.command(
+        name="pin-fact",
+        help="Add a fact that overrides anything that conflicts."
+        "\n\nPut a name with spaces in quotes; the fact needs none.",
+        usage="<name or #id> <text>",
+        extras={"topic": FACTS, "example": "pin-fact Varric He runs the docks."},
+    )
     async def pin_fact(ctx: commands.Context, ref: str, *, text: str) -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
@@ -639,7 +764,13 @@ def build_bot(settings: Settings) -> commands.Bot:
         if await _wiki_update(ctx, wiki.refresh_after_change(entity.campaign_id, entity.id, on_wait=ctx.send)):
             await ctx.reply(f"Pinned F{fact_id} on #{entity.id} {entity.canonical_name}; its page was rewritten.")
 
-    @bot.command(name="correct-fact")
+    @bot.command(
+        name="correct-fact",
+        help="Replace a wrong fact."
+        "\n\n`entity` shows fact numbers: `F12` is number 12.",
+        usage="<fact number> <text>",
+        extras={"topic": FACTS, "example": "correct-fact 12 He runs the docks, not the market."},
+    )
     async def correct_fact(ctx: commands.Context, fact_id: int, *, text: str) -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
@@ -654,7 +785,13 @@ def build_bot(settings: Settings) -> commands.Bot:
         if await _wiki_update(ctx, wiki.refresh_after_change(fact.campaign_id, fact.entity_id, on_wait=ctx.send)):
             await ctx.reply(f"F{fact_id} is superseded by pinned fact F{new_id}; the page was rewritten.")
 
-    @bot.command(name="retract-fact")
+    @bot.command(
+        name="retract-fact",
+        help="Withdraw a wrong fact."
+        "\n\n`entity` shows fact numbers: `F12` is number 12.",
+        usage="<fact number> [reason]",
+        extras={"topic": FACTS, "example": "retract-fact 12 That was a joke"},
+    )
     async def retract_fact(ctx: commands.Context, fact_id: int, *, reason: str = "retracted by a user") -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
@@ -666,7 +803,12 @@ def build_bot(settings: Settings) -> commands.Bot:
         if await _wiki_update(ctx, wiki.refresh_after_change(fact.campaign_id, fact.entity_id, on_wait=ctx.send)):
             await ctx.reply(f"Retracted F{fact_id}; the page was rewritten.")
 
-    @bot.command(name="rebuild-pages")
+    @bot.command(
+        name="rebuild-pages",
+        help="Rewrite every wiki page from its facts."
+        "\n\nMakes one LLM call per page, so it can take a while.",
+        extras={"topic": MAINTENANCE, "example": "rebuild-pages"},
+    )
     async def rebuild_pages(ctx: commands.Context) -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
@@ -678,7 +820,13 @@ def build_bot(settings: Settings) -> commands.Bot:
             message += f" Could not rebuild: {', '.join(failures)} (retried after the next processed session)."
         await ctx.send(message)
 
-    @bot.command(name="import-journal")
+    @bot.command(
+        name="import-journal",
+        help="Import a virtual tabletop journal into the wiki."
+        "\n\nAttach the journal export (JSON) to the message. With `preview`, it only shows what it would import.",
+        usage="[preview]",
+        extras={"topic": MAINTENANCE, "example": "import-journal preview"},
+    )
     async def import_journal(ctx: commands.Context, *, options: str = "") -> None:
         # Open to every member for now: the game master who runs imports may not administer the server.
         if ctx.guild is None:
@@ -717,21 +865,35 @@ def build_bot(settings: Settings) -> commands.Bot:
             "`!import-status` shows progress; the report is posted here when it finishes."
         )
 
-    @bot.command(name="import-status")
+    @bot.command(
+        name="import-status",
+        help="Show how far a journal import is.",
+        extras={"topic": MAINTENANCE, "example": "import-status"},
+    )
     async def import_status(ctx: commands.Context) -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
             return
         await ctx.reply(journal.status(ctx.guild.id))
 
-    @bot.command(name="session-status")
+    @bot.command(
+        name="session-status",
+        help="Show whether a session is recording or being processed.",
+        extras={"topic": SESSIONS, "example": "session-status"},
+    )
     async def session_status(ctx: commands.Context) -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
             return
         await ctx.reply(sessions.session_status(ctx.guild.id))
 
-    @bot.command(name="reprocess-session")
+    @bot.command(
+        name="reprocess-session",
+        help="Redo a session from its audio."
+        "\n\nTranscribes it again, then rewrites its notes and wiki facts. Without a number, it takes the latest session.",
+        usage="[session number]",
+        extras={"topic": SESSIONS, "example": "reprocess-session 12"},
+    )
     async def reprocess_session(ctx: commands.Context, number: int | None = None) -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
@@ -747,7 +909,13 @@ def build_bot(settings: Settings) -> commands.Bot:
             "Use `!session-status` to check progress."
         )
 
-    @bot.command(name="reprocess-llm")
+    @bot.command(
+        name="reprocess-llm",
+        help="Redo a session's notes from its transcript."
+        "\n\nFaster than `reprocess-session`, because it doesn't transcribe again. Without a number, it takes the latest session.",
+        usage="[session number]",
+        extras={"topic": SESSIONS, "example": "reprocess-llm 12"},
+    )
     async def reprocess_llm(ctx: commands.Context, number: int | None = None) -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
