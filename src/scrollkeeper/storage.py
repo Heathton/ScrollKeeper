@@ -421,7 +421,7 @@ class Storage:
         return self.get_registered_character_name(campaign_id, user_id) or fallback_name
 
     def get_registered_character_name(self, campaign_id: int, user_id: int) -> str | None:
-        """The name from `!register-character`, or None if the user hasn't registered (and isn't recorded)."""
+        """The name from `/character`, or None if the user hasn't registered (and isn't recorded)."""
         with self.connection() as conn:
             row = conn.execute(
                 """

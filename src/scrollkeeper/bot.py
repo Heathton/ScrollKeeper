@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+from pathlib import Path
 
 import discord
 from discord.ext import commands
@@ -26,6 +27,7 @@ from .models import ENTITY_TYPES, Entity, SessionArtifacts
 from .embeddings import EMBEDDING_MODELS, LocalEmbedder
 from .search import SearchIndex
 from .session_manager import SessionManager, connect_fresh
+from .slash import add_slash_commands, register_slash_commands
 from .storage import Storage
 from .tts import Narrator
 from .wiki import CampaignWiki, format_change_line, format_change_report
@@ -45,9 +47,15 @@ class ScrollKeeperBot(commands.Bot):
         self._heartbeat_task: asyncio.Task | None = None
         # Attached by build_bot; the health server's /metrics endpoint reads it.
         self.storage: Storage | None = None
+        # Remembers which slash commands Discord has; set by build_bot.
+        self.slash_state_file: Path | None = None
+        self._slash_task: asyncio.Task | None = None
 
     async def setup_hook(self) -> None:
         self._heartbeat_task = asyncio.create_task(self._beat_forever())
+        if self.slash_state_file is not None:
+            # In the background: a rate limit there must not delay connecting.
+            self._slash_task = asyncio.create_task(register_slash_commands(self, self.slash_state_file))
 
     async def _beat_forever(self) -> None:
         while True:
@@ -57,6 +65,8 @@ class ScrollKeeperBot(commands.Bot):
     async def close(self) -> None:
         if self._heartbeat_task:
             self._heartbeat_task.cancel()
+        if self._slash_task:
+            self._slash_task.cancel()
         await super().close()
 
 
@@ -80,7 +90,7 @@ def session_complete_post(artifacts: SessionArtifacts) -> tuple[str, str, str]:
         post.extend(["", format_change_line(artifacts.wiki_report)])
         notes.extend(["", format_change_report(artifacts.wiki_report).replace("### ", "## ", 1)])
     if artifacts.recap_audio_path is not None:
-        post.extend(["", "Full session notes and the narrated recap attached (`!play-recap` plays it in voice)."])
+        post.extend(["", "Full session notes and the narrated recap attached (`/recap play` plays it in voice)."])
     else:
         if artifacts.recap_audio_error:
             post.extend(["", f"Could not narrate the recap: {artifacts.recap_audio_error[:300]}"])
@@ -108,6 +118,7 @@ def build_bot(settings: Settings) -> commands.Bot:
     )
     storage = Storage(settings.data_dir)
     bot.storage = storage
+    bot.slash_state_file = settings.data_dir / "slash-commands.sha256"
     llm = LocalAIService(settings)
     embedder = LocalEmbedder(
         EMBEDDING_MODELS[settings.embed_model],
@@ -189,7 +200,7 @@ def build_bot(settings: Settings) -> commands.Bot:
             if too_large:
                 await channel.send(
                     f"The narrated recap ({len(audio) / (1024 * 1024):.1f} MB) is over this server's attachment "
-                    "limit, so it isn't attached. `!play-recap` plays it in a voice channel."
+                    "limit, so it isn't attached. `/recap play` plays it in a voice channel."
                 )
         except discord.HTTPException:
             log.warning("Could not attach %s to channel %s", filename, text_channel_id, exc_info=True)
@@ -259,7 +270,7 @@ def build_bot(settings: Settings) -> commands.Bot:
         if created:
             await ctx.reply(
                 f"Created campaign **{campaign.name}** and made it active. "
-                "Players need to `!register-character` for this campaign before they are recorded."
+                "Players need to run `/character` for this campaign before they are recorded."
             )
         else:
             await ctx.reply(f"Active campaign is now **{campaign.name}**.")
@@ -287,7 +298,7 @@ def build_bot(settings: Settings) -> commands.Bot:
             return
         await sessions.active_campaign(ctx.guild.id)  # creates "Default" on first use
         campaigns = await sessions.list_campaigns(ctx.guild.id)
-        lines = ["Campaigns (`!switch-campaign <name>` to change):"]
+        lines = ["Campaigns (`/campaign switch <name>` to change):"]
         lines.extend(f"- **{c.name}** (active)" if c.is_active else f"- {c.name}" for c in campaigns)
         await _send_long(ctx, "\n".join(lines))
 
@@ -331,7 +342,7 @@ def build_bot(settings: Settings) -> commands.Bot:
             await ctx.reply(f"I am already in **{channel.name}**.")
             return
         await channel.connect(cls=voice_recv.VoiceRecvClient)
-        await ctx.reply(f"Joined **{channel.name}**. Use `!start-session` when you are ready.")
+        await ctx.reply(f"Joined **{channel.name}**. Use `/session start` when you are ready.")
 
     @bot.command(
         name="play-recap",
@@ -381,7 +392,7 @@ def build_bot(settings: Settings) -> commands.Bot:
             asyncio.run_coroutine_threadsafe(_leave_after_playback(guild, voice), loop)
 
         voice.play(discord.FFmpegOpusAudio(str(path)), after=finished)
-        await ctx.reply(f"Playing the narrated recap of session **#{resolved}** in **{channel.name}**. `!stop` ends it.")
+        await ctx.reply(f"Playing the narrated recap of session **#{resolved}** in **{channel.name}**. `/recap stop` ends it.")
 
     async def _leave_after_playback(guild, voice) -> None:
         if guild.id not in playback_only or sessions.is_recording(guild.id) or guild.voice_client is None:
@@ -423,7 +434,7 @@ def build_bot(settings: Settings) -> commands.Bot:
             await ctx.reply("This command must be used in a server.")
             return
         if sessions.is_recording(ctx.guild.id):
-            await ctx.reply("A session is recording. Use `!end-session` to stop it.")
+            await ctx.reply("A session is recording. Use `/session end` to stop it.")
             return
         voice = ctx.guild.voice_client
         if voice is None:
@@ -474,7 +485,7 @@ def build_bot(settings: Settings) -> commands.Bot:
         notice = [
             f"Session **#{session.number or session.session_id}** is now recording in **{voice_channel.name}** "
             f"for campaign **{campaign.name if campaign else session.campaign_id}**.",
-            "Recording notice: the voices of players who have run `!register-character` are recorded and "
+            "Recording notice: the voices of players who have run `/character` are recorded and "
             "transcribed for the session notes. Everyone else, and bots, are not recorded.",
         ]
         if unregistered:
@@ -499,14 +510,19 @@ def build_bot(settings: Settings) -> commands.Bot:
             return
         await ctx.send(
             f"Session **#{session_number}** is now in processing. "
-            "You can continue using `!campaign-question` while this runs."
+            "You can continue using `/ask` while this runs."
         )
 
     async def _answer(ctx: commands.Context, question: str, deep: bool) -> None:
         if ctx.guild is None:
             await ctx.reply("This command must be used in a server.")
             return
-        await ctx.reply("Searching campaign notes and session transcripts." if deep else "Searching campaign notes.")
+        searching = "Searching campaign notes and session transcripts." if deep else "Searching campaign notes."
+        if getattr(ctx, "interaction", None) is not None:
+            # Discord doesn't show the others what was typed into a slash command.
+            asked = discord.utils.escape_mentions(" ".join(question.split()))
+            searching = f"> {asked[:1500]}\n{searching}"
+        await ctx.reply(searching)
         try:
             answer = await sessions.answer_campaign_question(
                 await _campaign_id(ctx), question.strip(), on_wait=ctx.send, deep=deep
@@ -577,7 +593,7 @@ def build_bot(settings: Settings) -> commands.Bot:
         """Resolve `#id`, name or alias to exactly one entity, replying when that isn't possible."""
         matches = await wiki.resolve_entity(await _campaign_id(ctx), ref)
         if not matches:
-            await ctx.reply(f"No entity matches **{ref}**. Use `!entities` to list them.")
+            await ctx.reply(f"No entity matches **{ref}**. Use `/wiki list` to list them.")
             return None
         if len(matches) > 1:
             listed = ", ".join(f"#{e.id} {e.canonical_name} ({e.type})" for e in matches)
@@ -630,7 +646,7 @@ def build_bot(settings: Settings) -> commands.Bot:
                 await ctx.reply("No campaign wiki entities yet.")
             return
         counts = await asyncio.to_thread(storage.count_active_facts, campaign_id)
-        lines = ["Campaign wiki entities (`!entity <name or #id>` to read one):"]
+        lines = ["Campaign wiki entities (`/wiki show <name or #id>` to read one):"]
         current_type = None
         for entity in entities:
             if entity.type != current_type:
@@ -836,8 +852,8 @@ def build_bot(settings: Settings) -> commands.Bot:
         attachments = getattr(ctx.message, "attachments", [])
         if not attachments or option not in {"", "preview"}:
             await ctx.reply(
-                "Attach a journal export (JSON) to `!import-journal` to import it into the active campaign, "
-                "or to `!import-journal preview` to see what it would import first."
+                "Attach a journal export (JSON) to import it into the active campaign, "
+                "or use `preview` to see what it would import first."
             )
             return
         attachment = attachments[0]
@@ -862,7 +878,7 @@ def build_bot(settings: Settings) -> commands.Bot:
         await ctx.reply(
             f"Importing {len(plan.entries)} journal entries into campaign **{campaign.name}** in the background. "
             "It makes an LLM call per long entry, recap and changed page, so a large journal takes hours. "
-            "`!import-status` shows progress; the report is posted here when it finishes."
+            "`/admin import-status` shows progress; the report is posted here when it finishes."
         )
 
     @bot.command(
@@ -906,7 +922,7 @@ def build_bot(settings: Settings) -> commands.Bot:
             return
         await ctx.send(
             f"Session **#{resolved}** is now reprocessing from saved audio. "
-            "Use `!session-status` to check progress."
+            "Use `/session status` to check progress."
         )
 
     @bot.command(
@@ -928,7 +944,8 @@ def build_bot(settings: Settings) -> commands.Bot:
             return
         await ctx.send(
             f"Session **#{resolved}** is now reprocessing LLM outputs only (speech-to-text skipped). "
-            "Use `!session-status` to check progress."
+            "Use `/session status` to check progress."
         )
 
+    add_slash_commands(bot, storage)
     return bot

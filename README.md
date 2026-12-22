@@ -15,36 +15,39 @@ ScrollKeeper is a Discord bot for tabletop campaigns. It can join a voice channe
 
 ## Commands
 
-- `!help`: list the commands by topic; `!help <command>` shows how to use one, with an example
+Type `/` in Discord to see the slash commands, with their descriptions, options and autocomplete. The older `!` command in brackets still works and does the same thing.
 
-Commands ignore case. A missing or unreadable argument gets the correct usage as a reply, and a near-miss (`!end-sesion`) gets a suggestion. Anything that isn't close to one of the bot's commands is ignored, because another bot may use the same prefix.
+- `/help` (`!help`): list the commands by topic; `!help <command>` shows how to use a `!` command, with an example
 
-- `!list-campaigns`: list this server's campaigns and mark the active one
-- `!current-campaign`: show the active campaign
-- `!switch-campaign <name>`: make another campaign active, creating it if no campaign has that name (case-insensitive). Not allowed while a session is recording.
-- `!register-character <character name>`: map your Discord user to an in-game character in the active campaign. **Recording is opt-in:** only players who have registered a character in the active campaign are recorded (bots never are).
-- `!join`: bot joins your current voice channel
-- `!start-session [title]`: begin recording the active voice channel. The bot posts a recording notice and names anyone in the channel who is not being recorded.
-- `!end-session`: stop recording, finalize transcript, write the summary, update the campaign wiki, and post a short result: the read-aloud recap and a one-line wiki report, with the full session notes and wiki change report attached as `session-<n>-notes.md`, and the narrated recap as `session-<n>-recap.ogg` when text-to-speech is configured (see [Narrated recap](#narrated-recap))
-- `!play-recap [number]`: play a session's narrated recap in your voice channel (default: the active campaign's latest processed session). The bot joins your channel and leaves when it finishes. While a session is recording it only plays in the recorded channel (its own playback is not recorded).
-- `!stop`: stop recap playback (a recording carries on)
-- `!leave`: disconnect the bot from voice, stopping any recap. Refused while a session is recording; use `!end-session` instead.
-- `!campaign-question <question>`: ask about the campaign. Answers come from wiki pages and session summaries and cite their sources (see [Campaign questions](#campaign-questions))
-- `!deep-question <question>`: the same, but also searches session transcripts (slower to read, but finds what never made it into the notes)
-- `!reindex`: rebuild the search index and re-embed everything (needs the Manage Server permission). Rarely needed: the index updates itself after every change and when the embedding model changes
-- `!session-status`: show the current session state
-- `!reprocess-session [number]`: rerun speech-to-text + summary/note generation from saved audio (also works for sessions recorded before per-speaker tracks; see [Recording](#recording))
-- `!reprocess-llm [number]`: rerun the summary and wiki update from existing transcript text (skips speech-to-text). The session's earlier extracted facts are retracted and replaced. Both reprocess commands also re-render the narrated recap.
-- `!import-journal [preview]` with a journal export attached: import a VTT journal into the active campaign's wiki, or with `preview` show what it would import (any member can run it; see [Importing a VTT journal](#importing-a-vtt-journal))
-- `!import-status`: show the progress of a running journal import
+Slash commands are registered with Discord when the bot starts, if they changed since the last start. Another bot on the server may offer the same name: Discord then lists both, and runs the one you pick. Server admins can limit the commands to certain channels or roles in Server Settings > Integrations.
+
+`!` commands ignore case. A missing or unreadable argument gets the correct usage as a reply, and a near-miss (`!end-sesion`) gets a suggestion. Anything that isn't close to one of the bot's commands is ignored, because another bot may use the same prefix.
+
+- `/campaign list` (`!list-campaigns`, `!current-campaign`): list this server's campaigns and mark the active one
+- `/campaign switch <name>` (`!switch-campaign`): make another campaign active, creating it if no campaign has that name (case-insensitive). Not allowed while a session is recording.
+- `/character <character name>` (`!register-character`): map your Discord user to an in-game character in the active campaign. **Recording is opt-in:** only players who have registered a character in the active campaign are recorded (bots never are).
+- `/join` (`!join`): bot joins your current voice channel
+- `/session start [title]` (`!start-session`): begin recording the active voice channel. The bot posts a recording notice and names anyone in the channel who is not being recorded.
+- `/session end` (`!end-session`): stop recording, finalize transcript, write the summary, update the campaign wiki, and post a short result: the read-aloud recap and a one-line wiki report, with the full session notes and wiki change report attached as `session-<n>-notes.md`, and the narrated recap as `session-<n>-recap.ogg` when text-to-speech is configured (see [Narrated recap](#narrated-recap))
+- `/recap play [number]` (`!play-recap`): play a session's narrated recap in your voice channel (default: the active campaign's latest processed session). The bot joins your channel and leaves when it finishes. While a session is recording it only plays in the recorded channel (its own playback is not recorded).
+- `/recap stop` (`!stop`): stop recap playback (a recording carries on)
+- `/leave` (`!leave`): disconnect the bot from voice, stopping any recap. Refused while a session is recording; use `/session end` instead.
+- `/ask <question>` (`!campaign-question`): ask about the campaign. Answers come from wiki pages and session summaries and cite their sources (see [Campaign questions](#campaign-questions))
+- `/ask <question> deep` (`!deep-question`): the same, but also searches session transcripts (slower to read, but finds what never made it into the notes)
+- `/admin reindex` (`!reindex`): rebuild the search index and re-embed everything (needs the Manage Server permission). Rarely needed: the index updates itself after every change and when the embedding model changes
+- `/session status` (`!session-status`): show the current session state
+- `/session redo [number]` (`!reprocess-session`): rerun speech-to-text + summary/note generation from saved audio (also works for sessions recorded before per-speaker tracks; see [Recording](#recording))
+- `/session redo [number] notes-only` (`!reprocess-llm`): rerun the summary and wiki update from existing transcript text (skips speech-to-text). The session's earlier extracted facts are retracted and replaced. Both reprocess commands also re-render the narrated recap.
+- `/admin import [preview]` (`!import-journal`) with a journal export attached: import a VTT journal into the active campaign's wiki, or with `preview` show what it would import (any member can run it; see [Importing a VTT journal](#importing-a-vtt-journal))
+- `/admin import-status` (`!import-status`): show the progress of a running journal import
 
 ### Campaigns
 
 A server can run several campaigns, and one of them is active. The first command that needs a campaign creates one called **Default**. Character registrations, sessions, the campaign wiki, and questions all belong to a campaign:
 
-- `!start-session` records into the active campaign. Each session keeps its campaign, so switching while earlier sessions are still processing is fine; they update the wiki of the campaign they were recorded in.
-- Wiki commands (`!entities`, `!entity`, `!pin-fact`, ...) and questions (`!campaign-question`, `!deep-question`) work on the active campaign only. The same name in two campaigns is two different entities.
-- Sessions are numbered 1, 2, 3… within their campaign. `!reprocess-session` and `!reprocess-llm` take that number in the active campaign; without one they pick its latest recorded session.
+- `/session start` records into the active campaign. Each session keeps its campaign, so switching while earlier sessions are still processing is fine; they update the wiki of the campaign they were recorded in.
+- Wiki commands (`/wiki list`, `/wiki show`, `/fact pin`, ...) and questions (`/ask`) work on the active campaign only. The same name in two campaigns is two different entities.
+- Sessions are numbered 1, 2, 3… within their campaign. `/session redo` takes that number in the active campaign; without one it picks the latest recorded session.
 - Players register a character separately in each campaign.
 
 ### Session numbers and dates
@@ -53,18 +56,18 @@ Everything people read names a session by its number in the campaign and the dat
 
 ### Campaign wiki
 
-Entities are referred to by `#id`, name or alias. Put names with spaces in quotes when another argument follows (`!merge-entity "Lord Varric" Varric`).
+Entities are referred to by `#id`, name or alias. Slash commands suggest matching names as you type. With `!` commands, put names with spaces in quotes when another argument follows (`!merge-entity "Lord Varric" Varric`).
 
-- `!entities [type]`: list entities (types: Character, Creature, Faction, Location, Item, Mystery, PointOfInterest, Quest) with fact counts
-- `!entity <name>`: show an entity's page and the facts it cites (fact ids `F12`, with session and transcript time)
-- `!merge-entity <from> <into>`: merge a duplicate; its facts move over and its names become aliases
-- `!rename-entity <entity> <new name>`: change the canonical name (the old name stays as an alias)
-- `!add-alias <entity> <alias>`: add another name, nickname or common mis-transcription
-- `!pronounce <entity> [respelling]`: set how text-to-speech says the entity's name and aliases, as a respelling with the stressed syllable in caps (`!pronounce Pippi pep-EE`); with no respelling, clear it. The respelling is shown by `!entity` and on the wiki page as "Pronounced: …", and applied only to narrated audio: recaps, Discord posts and the wiki keep the real spelling
-- `!pin-fact <entity> <text>`: add an authoritative fact; pinned facts override anything that conflicts
-- `!correct-fact <fact-id> <text>`: replace a wrong fact with a pinned one (the old fact is kept as history)
-- `!retract-fact <fact-id> [reason]`: withdraw a wrong fact
-- `!rebuild-pages`: rewrite every page from its facts (after a page-layout change); one LLM call per entity
+- `/wiki list [type]` (`!entities`): list entities (types: Character, Creature, Faction, Location, Item, Mystery, PointOfInterest, Quest) with fact counts
+- `/wiki show <name>` (`!entity`): show an entity's page and the facts it cites (fact ids `F12`, with session and transcript time)
+- `/wiki merge <from> <into>` (`!merge-entity`): merge a duplicate; its facts move over and its names become aliases
+- `/wiki rename <entity> <new name>` (`!rename-entity`): change the canonical name (the old name stays as an alias)
+- `/wiki alias <entity> <alias>` (`!add-alias`): add another name, nickname or common mis-transcription
+- `/wiki pronounce <entity> [respelling]` (`!pronounce`): set how text-to-speech says the entity's name and aliases, as a respelling with the stressed syllable in caps (`/wiki pronounce Pippi pep-EE`); with no respelling, clear it. The respelling is shown by `/wiki show` and on the wiki page as "Pronounced: …", and applied only to narrated audio: recaps, Discord posts and the wiki keep the real spelling
+- `/fact pin <entity> <text>` (`!pin-fact`): add an authoritative fact; pinned facts override anything that conflicts
+- `/fact correct <fact-id> <text>` (`!correct-fact`): replace a wrong fact with a pinned one (the old fact is kept as history)
+- `/fact retract <fact-id> [reason]` (`!retract-fact`): withdraw a wrong fact
+- `/admin rebuild-pages` (`!rebuild-pages`): rewrite every page from its facts (after a page-layout change); one LLM call per entity
 
 After each processed session the bot reports the new, updated and renamed entities and **possible duplicates** (so they can be merged) in the attached session notes, with a count in the post.
 
@@ -90,13 +93,13 @@ How the bot decides whether someone or something is already known:
 - Before a proposed entity is created, the bot looks for existing entities with the same name or alias, a similar spelling, a shared name word ("Lord Thane" / "Varric Thane"), or the name appearing in a description ("the harbour master"). If it finds any, a short LLM check decides `same`, `different` or `unsure`. `same` attaches the facts and learns the new name as an alias. `unsure` creates the entity and flags the pair in the change report.
 - A name that matches several entities is reported instead of being guessed silently.
 - When a described entity's real name is revealed ("the harbour master was Aldous Penn"), the entity is renamed and the old label becomes an alias.
-- Names registered with `!register-character` become Character entities, so player characters always exist.
+- Names registered with `/character` become Character entities, so player characters always exist.
 - Monsters, beasts, summoned creatures, familiars and mounts are **Creature** entities; people (NPCs and player characters, human or not) are Characters. Entities filed before the Creature type existed keep their old type.
 - An entity reference or alias copied from the index format (`#12 [Character] Name`) is turned back into `#12` or dropped, never stored as a name.
 
 ## Importing a VTT journal
 
-A campaign that started before the bot can seed its wiki from the game master's VTT journal: a Roll20-style JSON export, one array of entries with `type` (`handout` or `character`), `id`, `name`, `folder` (slash-separated), `order`, `archived`, and HTML `notes` and `gmnotes`. Attach the file to `!import-journal preview` first: it lists what would be imported, what is skipped and why, and what needs review, without changing anything. Then attach it to `!import-journal`.
+A campaign that started before the bot can seed its wiki from the game master's VTT journal: a Roll20-style JSON export, one array of entries with `type` (`handout` or `character`), `id`, `name`, `folder` (slash-separated), `order`, `archived`, and HTML `notes` and `gmnotes`. Attach the file to `/admin import` with `preview` first: it lists what would be imported, what is skipped and why, and what needs review, without changing anything. Then attach it to `/admin import`.
 
 Folder rules decide what each entry becomes. The first matching rule wins:
 
@@ -120,16 +123,16 @@ How entries become entities:
 
 - An entry whose name (or a quoted nickname, `Pip "Stormcrow" Hale`) matches an existing entity, such as a registered player character, joins it. Entries with the same name become one entity.
 - Character sheets named like a copy (`Mira-Old`, `Copy of X`, `X 2`, `X Image`, `Old X Sheet`) join the entity of the base name and are listed under **Needs review**.
-- Imported facts are `imported` facts that keep the journal entry id as their source (`!entity` shows them as `journal`).
+- Imported facts are `imported` facts that keep the journal entry id as their source (`/wiki show` shows them as `journal`).
 - Recaps run after the other entries, oldest first, so their extraction sees every imported name; documents run last.
 
 **Running it again** updates rather than duplicates. Each entry's id and a hash of its content are stored: unchanged entries are skipped, and a changed entry's earlier imported facts are retracted and replaced. An entry renamed in the journal renames its entity (the old name stays an alias). Pinned facts are never touched and still win on the page, and merges and corrections you made are kept.
 
-The import runs in the background, one per server, and posts progress and a report in the channel: counts, skipped folders, entries that failed (an LLM error; they are retried by the next import of the same file), entries needing review, and **possible duplicates** to merge with `!merge-entity`. It is stored in the database, so a restart resumes it (entries already imported are skipped). It can take hours: about a minute per long entry and per recap, then 15 to 40 seconds per page rewrite. Session processing can run during an import; the two take turns with the wiki. Imported recaps can't be reprocessed with `!reprocess-session` or `!reprocess-llm`; import the journal again instead.
+The import runs in the background, one per server, and posts progress and a report in the channel: counts, skipped folders, entries that failed (an LLM error; they are retried by the next import of the same file), entries needing review, and **possible duplicates** to merge with `/wiki merge`. It is stored in the database, so a restart resumes it (entries already imported are skipped). It can take hours: about a minute per long entry and per recap, then 15 to 40 seconds per page rewrite. Session processing can run during an import; the two take turns with the wiki. Imported recaps can't be reprocessed with `/session redo` or `/session redo` with `notes-only`; import the journal again instead.
 
 ## Campaign questions
 
-`!campaign-question` searches every wiki page and session summary three ways, and merges the three rankings with reciprocal rank fusion:
+`/ask` searches every wiki page and session summary three ways, and merges the three rankings with reciprocal rank fusion:
 
 1. **Names and aliases** in the question, including near spellings ("Thalren" for "Thalrin Vey"). The matching entities' pages get extra weight.
 2. **Keywords**: SQLite FTS5 full-text search (BM25, English stemming; titles weigh more than text). The names of mentioned entities are added as search terms, so "the Grey Warden" also finds summaries that say "Thalrin".
@@ -137,7 +140,7 @@ The import runs in the background, one per server, and posts progress and a repo
 
 The top documents go to the LLM as numbered sources. Answers cite them: wiki facts as `(session 12, 2024-03-10 @ 01:43:10)`, summaries as `(session 12, 2024-03-10 summary)`, transcript excerpts as `(session 12, 2024-03-10 @ 01:40:05)`, and pages as `(wiki: Name)`. If nothing relevant is found, the bot says **"That's not in the notes."** without asking the LLM, and the LLM is told to give the same answer when the sources don't contain one.
 
-`!deep-question` also searches session transcripts, cut into chunks of about 1,500 characters that each start with a `[HH:MM:SS]` time. Transcript chunks are found by name and keyword only: embedding every chunk of every session would take hours of CPU.
+`/ask` with `deep` also searches session transcripts, cut into chunks of about 1,500 characters that each start with a `[HH:MM:SS]` time. Transcript chunks are found by name and keyword only: embedding every chunk of every session would take hours of CPU.
 
 The index is kept in SQLite (`search_docs`, `search_fts`) and is built from the pages, summaries and transcripts, so it never has to be edited by hand. It updates after each processed session and wiki change, and at startup.
 
@@ -160,7 +163,7 @@ Optional:
 - `SCROLLKEEPER_LLM_TIMEOUT_SECONDS=900`: read timeout for LLM calls. It is long on purpose because the LLM host may cold-start for several minutes.
 - `SCROLLKEEPER_STT_TIMEOUT_SECONDS=7200`: read timeout for one speech-to-text call. Each call transcribes a **whole speaker track**, so it must cover the longest track: the bundled service runs about 9x realtime, so a 3-hour track takes roughly 20 minutes. Raise it for very long sessions or a busy node.
 - `SCROLLKEEPER_SPOOL_DIR=`: where tracks are written while recording. Empty (the default) records straight into `data/sessions/`. Set it to a fast local disk when `SCROLLKEEPER_DATA_DIR` is on network storage; tracks move to the archive when processing starts. It must be **persistent** (for example a local-path volume, not an `emptyDir`), or a restart during a session loses its audio. Speech-to-text scratch files also go here (otherwise the system temp directory).
-- `SCROLLKEEPER_AUDIO_RETENTION_DAYS=0`: delete a session's audio this many days after its summary was written (`0` keeps audio forever). Transcripts, summaries and the wiki are kept; `!reprocess-llm` still works, `!reprocess-session` does not.
+- `SCROLLKEEPER_AUDIO_RETENTION_DAYS=0`: delete a session's audio this many days after its summary was written (`0` keeps audio forever). Transcripts, summaries and the wiki are kept; `/session redo` with `notes-only` still works, `/session redo` does not.
 - `SCROLLKEEPER_LLM_EXTRA_BODY=`: a JSON object merged into every chat request for server-specific options, such as a reasoning model's effort level. See [Recommended models and settings](#recommended-models-and-settings).
 - `SCROLLKEEPER_LLM_EXTRA_BODY_BY_KIND=`: per-call overrides, a JSON object of call kind to JSON object, merged over `SCROLLKEEPER_LLM_EXTRA_BODY` (top-level keys replace it). Kinds: `session_summary`, `session_recap` (the shorten-the-recap retry), `fact_extraction`, `journal_extraction`, `entity_match`, `wiki_page`, `answer`. For example, `{"wiki_page": {"reasoning_effort": "low"}}` keeps the summary and extraction at the shared level and makes page rewrites cheaper.
 - `SCROLLKEEPER_WAIT_NOTICE_SECONDS=20`: if a request takes longer than this and the LLM server doesn't answer a quick `GET /models` (it is cold-starting, not just busy), the bot posts a "waking the inference box" notice in the Discord channel.
@@ -171,7 +174,7 @@ Optional:
 - `SCROLLKEEPER_EXTRACTION_PROMPT_APPEND=` appends your own instructions to the transcript fact-extraction system prompt (for example, how your table marks out-of-character talk).
 - `SCROLLKEEPER_EXTRACT_CHUNK_CHARS=24000` sets the transcript chunk size for campaign fact extraction (each chunk is sent with the entity index).
 - `SCROLLKEEPER_WIKI_EXPORT=1` writes the Obsidian-style export to `data/wiki/` after wiki changes (`0` disables).
-- `SCROLLKEEPER_JOURNAL_RULES=`: folder rules for `!import-journal`, checked before the defaults (a JSON array; see [Importing a VTT journal](#importing-a-vtt-journal)).
+- `SCROLLKEEPER_JOURNAL_RULES=`: folder rules for `/admin import`, checked before the defaults (a JSON array; see [Importing a VTT journal](#importing-a-vtt-journal)).
 - `SCROLLKEEPER_EMBED_MODEL=embeddinggemma-300m`: the in-process embedding model, `embeddinggemma-300m` or `qwen3-embedding-0.6b` (see [Embeddings](#embeddings-scrollkeeper_embed_model)). Changing it re-embeds everything at the next start.
 - `SCROLLKEEPER_EMBED_MODEL_DIR=`: where model files are kept. Empty (the default) means `data/models/`.
 - `SCROLLKEEPER_EMBED_THREADS=2`: ONNX Runtime threads for embeddings.
@@ -237,7 +240,7 @@ Processing time at medium effort:
 - 15–40 seconds per page rewrite, and about 5 seconds per entity-match check.
 - About 4–7 minutes for a short test session.
 - A long session that touches 40 or more entities can take 20–30 minutes, in the background.
-- `!rebuild-pages` takes about 35–40 seconds per page.
+- `/admin rebuild-pages` takes about 35–40 seconds per page.
 
 ### Embeddings (`SCROLLKEEPER_EMBED_MODEL`)
 
@@ -299,21 +302,21 @@ Pushing a `v*` tag runs `.github/workflows/images.yml`, which publishes `ghcr.io
 - **Crash-safe.** A writer thread does all file I/O off the event loop. It ends an Ogg page every second and fsyncs every 10 seconds, so a killed pod loses about a second of audio.
 - **Restart recovery.** The processing queue is stored in SQLite. On startup, the bot queues any session that was still recording, keeps its audio, notes the gap in the transcript and the channel, and resumes sessions that were mid-processing. A session that kills the bot 3 times in a row is marked failed.
 - **Encrypted voice.** Discord encrypts voice end to end (DAVE), and the voice libraries decrypt it before it is saved. If a speaker's packets can't be decrypted for about five seconds of speech (a stale connection or a library version mismatch), the bot drops them instead of saving undecodable audio, and says in the channel that the recording is broken. The voice stack (`discord.py`, `davey`, `discord-ext-voice-recv`) is pinned in `pyproject.toml` for this reason; upgrade it deliberately and run a short test session.
-- **Missing audio is reported.** If registered players are in voice and unmuted but no speech has been recorded for 5 minutes, the bot says so in the channel, once per quiet spell. `!start-session` always joins on a new voice connection, so it stops a recap that is playing.
+- **Missing audio is reported.** If registered players are in voice and unmuted but no speech has been recorded for 5 minutes, the bot says so in the channel, once per quiet spell. `/session start` always joins on a new voice connection, so it stops a recap that is playing.
 - **Transcription.** After the session, each track is decoded with ffmpeg to 16 kHz mono FLAC (soxr resampling) in a scratch directory, sent whole to the speech-to-text service, and the scratch file is deleted. The Opus tracks are the only audio kept.
-- **Near-empty transcripts fail.** If speech-to-text finds less than one word per minute of track audio in a recording of 10 minutes or more, or no words at all in a recording of any length, the audio is almost certainly broken: the session is marked failed and the summary and wiki are not updated. `!reprocess-llm` summarizes the transcript anyway, if it is genuinely that quiet.
+- **Near-empty transcripts fail.** If speech-to-text finds less than one word per minute of track audio in a recording of 10 minutes or more, or no words at all in a recording of any length, the audio is almost certainly broken: the session is marked failed and the summary and wiki are not updated. `/session redo` with `notes-only` summarizes the transcript anyway, if it is genuinely that quiet.
 - **Transcript.** Each track's words are split into utterances at pauses longer than 0.8 s. Utterances from all speakers are merged by start time, and a speaker's consecutive utterances are joined into one line. Every utterance keeps its own timestamp in the database. The summarizer sees `Speaker: text` lines; fact extraction sees `[HH:MM:SS]` offsets from the session start, which become citations.
-- **Older recordings.** Sessions recorded before per-speaker tracks (many short `.skopus` clips) are converted to one Ogg track per speaker the first time `!reprocess-session` runs on them. The old clips are left in place, and you can delete them once the session has reprocessed successfully.
+- **Older recordings.** Sessions recorded before per-speaker tracks (many short `.skopus` clips) are converted to one Ogg track per speaker the first time `/session redo` runs on them. The old clips are left in place, and you can delete them once the session has reprocessed successfully.
 
 ## Narrated recap
 
 With `SCROLLKEEPER_TTS_BASE_URL` set, the read-aloud recap is narrated as the last step of session processing, after every LLM call (a server that shares one GPU between the LLM and TTS switches models once per session):
 
-1. The recap's markdown is stripped and entity names are replaced by their `!pronounce` respellings. The posted recap, the notes and the wiki keep the real spelling.
+1. The recap's markdown is stripped and entity names are replaced by their `/wiki pronounce` respellings. The posted recap, the notes and the wiki keep the real spelling.
 2. Each paragraph is one `POST /audio/speech` request (`voice` from `SCROLLKEEPER_TTS_VOICE`, `response_format=wav`); a paragraph over 2,000 characters is split at sentence ends.
-3. ffmpeg joins the paragraphs with a short pause and encodes mono Ogg Opus at 64 kbit/s: about 2–3 MB for a 3-minute recap, under Discord's 10 MB attachment limit. A file over the server's limit is not attached; `!play-recap` still plays it.
+3. ffmpeg joins the paragraphs with a short pause and encodes mono Ogg Opus at 64 kbit/s: about 2–3 MB for a 3-minute recap, under Discord's 10 MB attachment limit. A file over the server's limit is not attached; `/recap play` still plays it.
 
-Narration never fails a session. If TTS is off, unreachable or returns an error, the session completes and posts without audio, and the post says why narration failed. `!reprocess-llm` renders it again.
+Narration never fails a session. If TTS is off, unreachable or returns an error, the session completes and posts without audio, and the post says why narration failed. `/session redo` with `notes-only` renders it again.
 
 ## Storage layout
 
@@ -332,14 +335,14 @@ Narration never fails a session. If TTS is off, unreachable or returns an error,
 - The bot records one track per speaker and transcribes it after the session ends (see [Recording](#recording)). This is simpler and more reliable than trying to stream partial text live.
 - `transcript.md` uses speaker-only lines (`Speaker: text`) without timestamps to reduce context-token overhead in summarization; per-utterance timestamps stay in the database.
 - Session summaries narrate only the current session's transcript. The previous recap, player-character cards and wiki descriptions reach the summary prompt as labelled background, not as source material.
-- Wiki pages and session summaries are indexed for keyword and embedding search in SQLite; transcripts are searched by keyword with `!deep-question`.
+- Wiki pages and session summaries are indexed for keyword and embedding search in SQLite; transcripts are searched by keyword when `/ask` has `deep` on.
 - The wiki pipeline after each session: (1) summary from the transcript, with the background block; (2) fact extraction per timestamped transcript chunk, given the entity index, attaching facts to existing entities or proposing new ones; (3) rewrite of every page whose facts changed. Pinned facts are authoritative. Retracting or superseding a fact rebuilds the page from the remaining facts.
 - If the voice connection drops mid-session, the bot will try to reconnect to the same channel and continue the session.
 - `discord-ext-voice-recv` is pinned to a commit SHA in `pyproject.toml`; change it deliberately, in its own PR. If Python voice receive keeps breaking, the fallback is a small Node `@discordjs/voice` recorder feeding this pipeline.
 - The bot calls the configured speech-to-text endpoint once per speaker track after the session ends.
 - Summaries, wiki updates, and campaign Q&A go to the configured OpenAI-compatible LLM endpoint; embeddings are computed in-process.
 - The completion post is short (recap and a one-line wiki report); the full notes are an attached Markdown file. A post longer than one Discord message is split.
-- `!end-session` now queues background processing so users can still run `!campaign-question` while transcription and note generation continue.
+- `/session end` now queues background processing so users can still run `/ask` while transcription and note generation continue.
 
 ## Next improvements
 
