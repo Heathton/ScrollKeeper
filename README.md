@@ -15,6 +15,10 @@ ScrollKeeper is a Discord bot for tabletop campaigns. It can join a voice channe
 
 ## Commands
 
+- `!help`: list the commands by topic; `!help <command>` shows how to use one, with an example
+
+Commands ignore case. A missing or unreadable argument gets the correct usage as a reply, and a near-miss (`!end-sesion`) gets a suggestion. Anything that isn't close to one of the bot's commands is ignored, because another bot may use the same prefix.
+
 - `!list-campaigns`: list this server's campaigns and mark the active one
 - `!current-campaign`: show the active campaign
 - `!switch-campaign <name>`: make another campaign active, creating it if no campaign has that name (case-insensitive). Not allowed while a session is recording.
