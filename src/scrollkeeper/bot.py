@@ -361,6 +361,24 @@ def build_bot(settings: Settings) -> commands.Bot:
         voice.stop()  # recording, if any, carries on
         await ctx.reply("Stopped the recap.")
 
+    @bot.command(name="leave")
+    async def leave(ctx: commands.Context) -> None:
+        if ctx.guild is None:
+            await ctx.reply("This command must be used in a server.")
+            return
+        if sessions.is_recording(ctx.guild.id):
+            await ctx.reply("A session is recording. Use `!end-session` to stop it.")
+            return
+        voice = ctx.guild.voice_client
+        if voice is None:
+            await ctx.reply("I'm not in a voice channel.")
+            return
+        # First, so the playback callback doesn't disconnect as well.
+        playback_only.discard(ctx.guild.id)
+        # Forced: without it, discord.py doesn't leave the channel when the connection is half dead (#54).
+        await voice.disconnect(force=True)  # stops playback too
+        await ctx.reply("Left the voice channel.")
+
     @bot.command(name="start-session")
     async def start_session(ctx: commands.Context, *, title: str | None = None) -> None:
         if ctx.guild is None or not isinstance(ctx.author, discord.Member):

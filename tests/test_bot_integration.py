@@ -700,6 +700,47 @@ class NarratedRecapTests(unittest.IsolatedAsyncioTestCase):
         await self.bot.get_command("stop").callback(ctx)
         self.assertEqual(ctx.replies[-1], "Nothing is playing.")
 
+    async def test_leave_when_not_in_voice(self) -> None:
+        ctx = self._ctx(FakeMember(self.table))
+        await self.bot.get_command("leave").callback(ctx)
+        self.assertEqual(ctx.replies, ["I'm not in a voice channel."])
+
+    async def test_leave_is_refused_while_recording(self) -> None:
+        self.manager.recording = True
+        client = FakeVoiceClient(self.table)
+        ctx = self._ctx(FakeMember(self.table), voice_client=client)
+        await self.bot.get_command("leave").callback(ctx)
+        self.assertEqual(ctx.replies, ["A session is recording. Use `!end-session` to stop it."])
+        self.assertFalse(client.disconnected)
+
+    async def test_leave_disconnects_an_idle_bot(self) -> None:
+        client = FakeVoiceClient(self.table)
+        ctx = self._ctx(FakeMember(None), voice_client=client)  # the caller need not be in voice
+        await self.bot.get_command("leave").callback(ctx)
+        self.assertTrue(client.disconnected)
+        self.assertEqual(ctx.replies, ["Left the voice channel."])
+
+    async def test_leave_mid_recap_disconnects_once(self) -> None:
+        ctx = self._ctx(FakeMember(self.table))
+        await self.bot.get_command("play-recap").callback(ctx)
+        client = ctx.guild.voice_client = self.table.client
+        disconnects: list[bool] = []
+
+        async def disconnect(force: bool = False) -> None:
+            # Like discord.py: stopping the player runs its callback while the disconnect is in progress.
+            disconnects.append(force)
+            client.stop()
+            client.after(None)
+            await asyncio.sleep(0.05)
+            ctx.guild.voice_client = None
+
+        client.disconnect = disconnect
+        await self.bot.get_command("leave").callback(ctx)
+        await asyncio.sleep(0.05)
+        self.assertEqual(disconnects, [True])
+        self.assertIsNone(client.playing)
+        self.assertEqual(ctx.replies[-1], "Left the voice channel.")
+
     def _ctx(self, author: FakeMember, voice_client: FakeVoiceClient | None = None) -> FakeCtx:
         ctx = FakeCtx(guild=types.SimpleNamespace(id=1, voice_client=voice_client))
         ctx.author = author
